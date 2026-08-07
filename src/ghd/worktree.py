@@ -119,6 +119,23 @@ def create(state_dir: Path, repo: str, number: int, title: str, *,
     return Worktree(path=path, branch=branch, repo=repo, base=base_ref, repo_dir=repo_dir)
 
 
+def create_revision(state_dir: Path, repo: str, number: int, branch: str,
+                    head_sha: str) -> Worktree:
+    """Open detached worktree at verified remote PR head."""
+    repo_dir = ensure_clone(state_dir, repo)
+    path = worktree_path(state_dir, repo, number)
+    _git(repo_dir, "fetch", "origin", branch)
+    fetched = _git(repo_dir, "rev-parse", "FETCH_HEAD").strip()
+    if fetched.lower() != head_sha.lower():
+        raise WorktreeError(f"PR head degisti: beklenen {head_sha}, uzak {fetched}")
+    if path.exists():
+        remove(state_dir, repo, number)
+    prune(repo_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _git(repo_dir, "worktree", "add", "--detach", str(path), fetched)
+    return Worktree(path=path, branch=branch, repo=repo, base=fetched, repo_dir=repo_dir)
+
+
 def remove(state_dir: Path, repo: str, number: int, *, dry_run: bool = False) -> str:
     """Worktree'yi siler. Branch uzakta kalır."""
     path = worktree_path(state_dir, repo, number)
@@ -158,6 +175,17 @@ def session(state_dir: Path, repo: str, number: int, title: str, *,
             base: str | None = None, keep: bool = False) -> Iterator[Worktree]:
     """Worktree açar, çıkışta siler — hata durumunda da."""
     tree = create(state_dir, repo, number, title, base=base)
+    try:
+        yield tree
+    finally:
+        if not keep:
+            remove(state_dir, repo, number)
+
+
+@contextmanager
+def revision_session(state_dir: Path, repo: str, number: int, branch: str,
+                     head_sha: str, *, keep: bool = False) -> Iterator[Worktree]:
+    tree = create_revision(state_dir, repo, number, branch, head_sha)
     try:
         yield tree
     finally:

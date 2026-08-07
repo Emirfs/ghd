@@ -50,6 +50,16 @@ Kurallar:
 - Bitirmeden ilgili testleri calistir.
 """
 
+REVISE_INSTRUCTIONS = """\
+Sen bir kod duzeltme ajanisin. Review bulgularini bu izole worktree icinde duzelt.
+
+Kurallar:
+- Yalnizca verilen bulgulari gidermek icin gerekli kodu ve testleri degistir.
+- Git commit, push, merge veya pull request komutu calistirma.
+- Worktree disina ve yasak yollara yazma.
+- Bitirmeden ilgili testleri calistir.
+"""
+
 
 @dataclass
 class Outcome:
@@ -106,7 +116,8 @@ def review_pull_request(repo: str, number: int, config: Config, *,
                        prompt=prompt)
 
     comment = publish.publish_review(repo, number, result.output, config,
-                                     engine=engine.name, dry_run=False)
+                                      engine=engine.name, head_sha=context.head_sha,
+                                      dry_run=False)
     if comment.action == "skipped":
         return Outcome("review", False, comment.detail, output=result.output, prompt=prompt)
     return Outcome("review", True, str(comment), output=result.output, prompt=prompt)
@@ -208,6 +219,7 @@ class ReviewContext:
     diff: str
     author: str = ""
     project_context: str = ""
+    head_sha: str = ""
 
 
 def fetch_review_context(repo: str, number: int) -> ReviewContext:
@@ -222,6 +234,7 @@ def fetch_review_context(repo: str, number: int) -> ReviewContext:
         diff=diff,
         author=(pull.get("user") or {}).get("login", ""),
         project_context=_fetch_project_context(repo),
+        head_sha=(pull.get("head") or {}).get("sha", ""),
     )
 
 
@@ -254,6 +267,89 @@ def build_implement_prompt(context: ImplementContext, config: Config | None = No
         f"{context.body.strip() or '(aciklama yok)'}"
     )
     return "\n\n".join(parts)
+
+
+def build_revision_prompt(repo: str, number: int, title: str, body: str, findings: str,
+                          project_context: str, config: Config | None = None) -> str:
+    parts = [REVISE_INSTRUCTIONS, f"## Repo kurallari\n\n{_read_rules(config)}"]
+    if project_context:
+        parts.append(f"## Proje baglami\n\n{project_context}")
+    parts.append(
+        f"## Pull request\n\n{repo}#{number} — {title}\n\n"
+        f"{body.strip() or '(aciklama yok)'}"
+    )
+    parts.append(f"## Review bulgulari\n\n{findings}")
+    return "\n\n".join(parts)
+
+
+def revise_pull_request(job: Job, config: Config, *, dry_run: bool = True) -> Outcome:
+    """Apply one ghd review comment to same-repository PR branch."""
+    try:
+        pull = gh.api(f"/repos/{job.repo}/pulls/{job.number}") or {}
+        head = pull.get("head") or {}
+        head_repo = head.get("repo") or {}
+        branch = head.get("ref", "")
+        head_sha = head.get("sha", "")
+        if not head_repo.get("full_name") or head_repo["full_name"].lower() != job.repo.lower():
+            raise RuntimeError("fork PR revizyonu reddedildi")
+        default_branch = head_repo.get("default_branch") or gh.default_branch(job.repo)
+        if not branch or branch == default_branch:
+            raise RuntimeError("default branch PR head revizyonu reddedildi")
+        if not head_sha:
+            raise RuntimeError("PR head SHA bulunamadi")
+        reviewed_head = str((job.payload or {}).get("reviewed_head") or "")
+        if reviewed_head.lower() != head_sha.lower():
+            raise RuntimeError("review eski PR head'ine ait")
+        if find_rules(config) is None:
+            raise RuntimeError("kural dosyasi bulunamadi — revise kurallarsiz yapilmaz")
+        engine = engines.for_job("implement", config)
+        findings = str((job.payload or {}).get("findings") or "").strip()
+        if not findings or findings == "Bulgu yok.":
+            raise RuntimeError("duzeltilecek review bulgusu yok")
+
+        if dry_run:
+            prompt = build_revision_prompt(
+                job.repo, job.number, pull.get("title", ""), pull.get("body") or "",
+                findings, _fetch_project_context(job.repo), config,
+            )
+            cwd = worktree.worktree_path(config.daemon.state_dir, job.repo, job.number)
+            result = engine.run(prompt, timeout_minutes=config.daemon.job_timeout_minutes,
+                                cwd=cwd, dry_run=True)
+            if not result:
+                return Outcome("revise", False, f"{engine.name}: {result.reason} (dry-run)",
+                               prompt=prompt)
+            return Outcome("revise", True,
+                           f"[dry-run] {engine.name} {branch} dalini duzeltecekti",
+                           prompt=prompt)
+
+        started = time.monotonic()
+        with worktree.revision_session(config.daemon.state_dir, job.repo, job.number,
+                                       branch, head_sha) as tree:
+            prompt = build_revision_prompt(
+                job.repo, job.number, pull.get("title", ""), pull.get("body") or "",
+                findings, _read_project_context(tree.path), config,
+            )
+            result = engine.run(prompt, timeout_minutes=config.daemon.job_timeout_minutes,
+                                cwd=tree.path, dry_run=False)
+            if not result:
+                raise RuntimeError(f"{engine.name}: {result.reason}")
+            _check_runtime(started, result.elapsed_seconds, config)
+            diff = _guarded_worktree_diff(tree)
+            if not diff.strip():
+                raise RuntimeError("motor degisiklik uretmedi")
+            verdict = guard.check_diff(diff)
+            if not verdict:
+                raise RuntimeError(f"diff guard reddetti: {verdict.reason}: {verdict.detail}")
+            publish.commit_changes(tree, "fix: address review findings", dry_run=False)
+            publish.push_existing_branch(tree, dry_run=False)
+
+        response = publish.publish_revision_response(
+            job.repo, job.number, (job.payload or {}).get("comment_id"), config, dry_run=False,
+        )
+        return Outcome("revise", True, str(response), output=result.output, prompt=prompt)
+    except (engines.EngineError, gh.GhError, gh.GhNotFound, worktree.WorktreeError,
+            OSError, RuntimeError, ValueError) as exc:
+        return Outcome("revise", False, str(exc))
 
 
 def find_rules(config: Config | None = None) -> Path | None:
@@ -325,9 +421,14 @@ def _handle_implement(job: Job, config: Config, *, dry_run: bool) -> Outcome:
     return implement_issue(job.repo, job.number, config, dry_run=dry_run)
 
 
+def _handle_revise(job: Job, config: Config, *, dry_run: bool) -> Outcome:
+    return revise_pull_request(job, config, dry_run=dry_run)
+
+
 HANDLERS = {
     "review": _handle_review,
     "implement": _handle_implement,
+    "revise": _handle_revise,
 }
 
 

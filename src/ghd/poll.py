@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
-from . import gh
+from . import gh, publish
 from .config import Config
 from .queue import Job
 
@@ -29,6 +29,7 @@ JOB_IMPLEMENT = "implement"
 JOB_TRIAGE = "triage"
 JOB_LABEL = "label"
 JOB_REVIEW = "review"
+JOB_REVISE = "revise"
 JOB_FIX_CI = "fix_ci"
 JOB_DOCS_SYNC = "docs_sync"
 
@@ -68,6 +69,7 @@ class Event:
     # PR'a ait CI durumu: "success" / "failure" / "pending" / ""
     ci_state: str = ""
     has_review: bool = False
+    head_sha: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -104,7 +106,8 @@ def derive_jobs(event: Event, config: Config) -> list[Job]:
 
     jobs: list[Job] = []
 
-    def add(job_type: str, updated_at: str | None = None, **payload: Any) -> None:
+    def add(job_type: str, updated_at: str | None = None,
+            engine: str | None = None, **payload: Any) -> None:
         jobs.append(Job(
             repo=event.repo,
             number=event.number,
@@ -112,14 +115,26 @@ def derive_jobs(event: Event, config: Config) -> list[Job]:
             updated_at=updated_at or event.updated_at,
             title=event.title,
             url=event.url,
-            engine=config.engine_for(job_type),
+            engine=engine or config.engine_for(job_type),
             payload=payload or None,
         ))
 
-    # Yorum komutlari her sey icin gecerli; bot kendi yorumunu gormezden gelir.
+    reviewed_heads: set[str] = set()
+    latest_reviews: dict[str, tuple[tuple[str, int], dict[str, Any], str]] = {}
+
+    # Yorum komutlari her sey icin gecerli; bot review yorumlari ise zinciri surdurur.
     for comment in event.comments:
         author = comment.get("user", {}).get("login", "")
         body = comment.get("body", "") or ""
+        parsed_review = publish.parse_review(body) if is_bot_actor(author, body, config) else None
+        if event.is_pull_request and parsed_review is not None:
+            reviewed_head, findings = parsed_review
+            reviewed_heads.add(reviewed_head)
+            stamp = comment.get("updated_at") or comment.get("created_at") or ""
+            key = (stamp, int(comment.get("id") or 0))
+            if reviewed_head not in latest_reviews or key >= latest_reviews[reviewed_head][0]:
+                latest_reviews[reviewed_head] = (key, comment, findings)
+            continue
         if is_bot_actor(author, body, config):
             continue
         job_type = parse_command(body)
@@ -128,10 +143,16 @@ def derive_jobs(event: Event, config: Config) -> list[Job]:
                 comment_id=comment.get("id"), command_body=body.strip()[:500])
 
     if event.is_pull_request:
+        latest = latest_reviews.get(event.head_sha)
+        if latest is not None and latest[2] != "Bulgu yok.":
+            key, comment, findings = latest
+            add(JOB_REVISE, updated_at=f"{key[0]}:{comment.get('id', '')}",
+                comment_id=comment.get("id"), findings=findings,
+                reviewed_head=event.head_sha, engine=config.engine_for(JOB_IMPLEMENT))
         if event.ci_state == "failure":
             add(JOB_FIX_CI, ci_state=event.ci_state)
-        if not event.has_review and not event.draft:
-            add(JOB_REVIEW)
+        if event.head_sha and event.head_sha not in reviewed_heads:
+            add(JOB_REVIEW, updated_at=event.head_sha, head_sha=event.head_sha)
         return jobs
 
     if LABEL_GO in event.labels:
@@ -176,8 +197,7 @@ def collect_events(config: Config, *, limit: int = 100,
         if with_comments and not is_bot_actor(event.author, event.body, config):
             event.comments = tuple(_fetch_comments(event))
         if event.is_pull_request:
-            event.ci_state = _fetch_ci_state(event)
-            event.has_review = _has_review(event)
+            _fetch_pr_state(event)
     return events
 
 
@@ -212,16 +232,18 @@ def _fetch_comments(event: Event) -> list[dict[str, Any]]:
     return data if isinstance(data, list) else []
 
 
-def _fetch_ci_state(event: Event) -> str:
+def _fetch_pr_state(event: Event) -> None:
     try:
         pr = gh.api(f"/repos/{event.repo}/pulls/{event.number}")
         sha = (pr or {}).get("head", {}).get("sha", "")
+        event.head_sha = sha
+        event.draft = bool((pr or {}).get("draft", event.draft))
         if not sha:
-            return ""
+            return
         status = gh.api(f"/repos/{event.repo}/commits/{sha}/status")
     except (gh.GhError, gh.GhNotFound):
-        return ""
-    return (status or {}).get("state", "")
+        return
+    event.ci_state = (status or {}).get("state", "")
 
 
 def _has_review(event: Event) -> bool:
