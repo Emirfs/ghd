@@ -10,9 +10,14 @@ Yazan her fonksiyon `dry_run` ile kapatılabilir ve varsayılan kapalıdır.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 from . import gh, guard
 from .config import Config
+
+if TYPE_CHECKING:
+    from .worktree import Worktree
 
 REVIEW_MARKER = "<!-- ghd:review -->"
 
@@ -116,3 +121,80 @@ def add_label(repo: str, number: int, label: str, *, dry_run: bool = True) -> st
     gh.run(["api", "-X", "POST", f"/repos/{repo}/issues/{number}/labels",
             "-f", f"labels[]={label}"])
     return f"{repo}#{number} +{label}"
+
+
+def commit_changes(tree: Worktree, message: str, *, dry_run: bool = True) -> str:
+    """Worktree değişikliklerini dosya dosya stage edip commit'ler."""
+    if dry_run:
+        return f"[dry-run] {tree.branch} commit: {message}"
+
+    paths = _changed_files(tree)
+    if not paths:
+        raise RuntimeError("commit edilecek degisiklik yok")
+    for path in paths:
+        verdict = guard.check_write(path, tree.path)
+        if not verdict:
+            raise RuntimeError(f"commit reddedildi: {verdict.reason}: {verdict.detail}")
+        command = ["git", "add", "--", path]
+        if not guard.check_command(command):
+            raise RuntimeError(f"commit reddedildi: git add {path}")
+        tree.git("add", "--", path)
+
+    command = ["git", "commit", "-m", message]
+    verdict = guard.check_command(command)
+    if not verdict:
+        raise RuntimeError(f"commit reddedildi: {verdict.reason}")
+    tree.git("commit", "-m", message)
+    return f"{tree.branch} commit: {message}"
+
+
+def push_branch(tree: Worktree, *, dry_run: bool = True) -> str:
+    """Yalnızca agent branch'ini origin'e push eder."""
+    if not tree.branch.startswith("agent/"):
+        raise RuntimeError(f"push reddedildi: agent branch'i degil: {tree.branch}")
+    if dry_run:
+        return f"[dry-run] push -u origin {tree.branch}"
+
+    command = ["git", "push", "-u", "origin", tree.branch]
+    verdict = guard.check_command(command)
+    if not verdict:
+        raise RuntimeError(f"push reddedildi: {verdict.reason}")
+    tree.git("push", "-u", "origin", tree.branch)
+    return f"push -u origin {tree.branch}"
+
+
+def create_draft_pr(repo: str, number: int, branch: str, title: str, *,
+                    body: str = "", dry_run: bool = True) -> str:
+    """Issue'yu kapatacak draft PR açar."""
+    if not branch.startswith("agent/"):
+        raise RuntimeError(f"PR reddedildi: agent branch'i degil: {branch}")
+    closing = f"Closes #{number}"
+    pr_body = f"{body.strip()}\n\n{closing}".strip() if body.strip() else closing
+    if dry_run:
+        return f"[dry-run] draft PR {repo} <- {branch}: {title} ({closing})"
+
+    command = ["gh", "pr", "create", "--draft", "--repo", repo,
+               "--head", branch, "--title", title, "--body", pr_body]
+    verdict = guard.check_command(command)
+    if not verdict:
+        raise RuntimeError(f"PR reddedildi: {verdict.reason}")
+    return gh.run(command[1:]).strip() or f"draft PR acildi: {repo} <- {branch}"
+
+
+def _changed_files(tree: Worktree) -> list[str]:
+    """Porcelain -z çıktısından stage edilmesi gereken yolları çıkarır."""
+    entries = tree.git("status", "--porcelain", "-z").split("\0")
+    paths: list[str] = []
+    index = 0
+    while index < len(entries):
+        entry = entries[index]
+        index += 1
+        if not entry:
+            continue
+        status = entry[:2]
+        paths.append(entry[3:])
+        if "R" in status or "C" in status:
+            if index < len(entries) and entries[index]:
+                paths.append(entries[index])
+                index += 1
+    return list(dict.fromkeys(path for path in paths if Path(path).name))
