@@ -130,6 +130,16 @@ def cmd_review(args: argparse.Namespace) -> int:
     return 0 if outcome.ok else 1
 
 
+def cmd_run(args: argparse.Namespace) -> int:
+    cfg = _load_config(args)
+    repo = cfg.github.full_name(args.repo)
+    outcome = dispatch.implement_issue(repo, args.issue, cfg, dry_run=args.dry_run)
+    print(outcome)
+    if args.dry_run:
+        print("\n(dry-run — uygulamak, push etmek ve draft PR acmak icin --apply)")
+    return 0 if outcome.ok else 1
+
+
 def cmd_gate(args: argparse.Namespace) -> int:
     cfg = _load_config(args)
     repo = cfg.github.full_name(args.repo)
@@ -191,6 +201,16 @@ def main(argv: list[str] | None = None) -> int:
     p_review.add_argument("--show-prompt", action="store_true",
                           help="dry-run'da motora gidecek prompt'u yazdir")
     p_review.set_defaults(func=cmd_review)
+
+    p_run = sub.add_parser("run", help="issue'yu worktree'de uygula, draft PR ac")
+    p_run.add_argument("repo", help="repo adi")
+    p_run.add_argument("issue", type=int, help="issue numarasi")
+    run_mode = p_run.add_mutually_exclusive_group()
+    run_mode.add_argument("--dry-run", dest="dry_run", action="store_true",
+                          help="hicbir sey yazma (varsayilan)")
+    run_mode.add_argument("--apply", dest="dry_run", action="store_false",
+                          help="motoru calistir, commit/push et ve draft PR ac")
+    p_run.set_defaults(func=cmd_run, dry_run=True)
 
     p_gate = sub.add_parser("gate", help="safe-to-merge kapisini calistir")
     p_gate.add_argument("repo", help="repo adi")

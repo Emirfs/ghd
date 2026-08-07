@@ -1,7 +1,6 @@
 """İş tipi → motor eşlemesi ve koşum.
 
-Şimdilik tek iş tipi uçtan uca bağlı: `review`. Diğer tipler motor katmanına
-hazır ama kendi akışlarını bekliyor (`implement` worktree ister).
+Uçtan uca bağlı iş tipleri: `review` ve izole worktree kullanan `implement`.
 
 Prompt kurgusu tek yerde: kurallar + PR bağlamı + diff. Motorun ne göreceği
 buradan okunur.
@@ -9,10 +8,11 @@ buradan okunur.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import engines, gh, publish
+from . import engines, gh, guard, publish, worktree
 from .config import Config
 from .queue import Job
 
@@ -38,6 +38,16 @@ Kurallar:
 - En fazla 15 bulgu; en ciddi olanlar once.
 - Diff kirpilmis olabilir ve sadece degisen satirlari gosterir. Bir isim
   gorunmuyor diye "tanimlanmamis" deme — dosyanin gormedigin kismi var.
+"""
+
+IMPLEMENT_INSTRUCTIONS = """\
+Sen bir kod uygulama ajanisin. Issue'yu bu izole worktree icinde tamamla.
+
+Kurallar:
+- Gerekli kodu ve testleri yaz; kapsami issue ile sinirli tut.
+- Git commit, push, merge veya pull request komutu calistirma.
+- Worktree disina ve yasak yollara yazma.
+- Bitirmeden ilgili testleri calistir.
 """
 
 
@@ -103,6 +113,93 @@ def review_pull_request(repo: str, number: int, config: Config, *,
 
 
 @dataclass
+class ImplementContext:
+    repo: str
+    number: int
+    title: str
+    body: str
+    project_context: str = ""
+
+
+def implement_issue(repo: str, number: int, config: Config, *,
+                    dry_run: bool = True) -> Outcome:
+    """Issue'yu izole worktree'de uygular ve draft PR açar."""
+    try:
+        issue = gh.api(f"/repos/{repo}/issues/{number}") or {}
+    except (gh.GhError, gh.GhNotFound) as exc:
+        return Outcome("implement", False, f"issue okunamadi: {exc}")
+
+    title = issue.get("title") or f"Issue #{number}"
+    body = issue.get("body") or ""
+    working_set = False
+    try:
+        if not dry_run:
+            publish.add_label(repo, number, "agent:working", dry_run=False)
+            working_set = True
+
+        if find_rules(config) is None:
+            raise RuntimeError("kural dosyasi bulunamadi — implement kurallarsiz yapilmaz")
+        try:
+            engine = engines.for_job("implement", config)
+        except engines.EngineError as exc:
+            raise RuntimeError(f"bu is tipi icin akis yok: {exc}") from exc
+
+        if dry_run:
+            context = ImplementContext(repo, number, title, body, _fetch_project_context(repo))
+            prompt = build_implement_prompt(context, config)
+            cwd = worktree.worktree_path(config.daemon.state_dir, repo, number)
+            result = engine.run(prompt, timeout_minutes=config.daemon.job_timeout_minutes,
+                                cwd=cwd, dry_run=True)
+            if not result:
+                return Outcome("implement", False, f"{engine.name}: {result.reason} (dry-run)",
+                               prompt=prompt)
+            branch = worktree.branch_name(number, title)
+            return Outcome(
+                "implement", True,
+                f"[dry-run] {engine.name} {cwd} icinde calisacak; "
+                f"{branch} commit/push ve draft PR planlandi",
+                prompt=prompt,
+            )
+
+        started = time.monotonic()
+        with worktree.session(config.daemon.state_dir, repo, number, title) as tree:
+            context = ImplementContext(repo, number, title, body,
+                                       _read_project_context(tree.path))
+            prompt = build_implement_prompt(context, config)
+            result = engine.run(prompt, timeout_minutes=config.daemon.job_timeout_minutes,
+                                cwd=tree.path, dry_run=False)
+            if not result:
+                raise RuntimeError(f"{engine.name}: {result.reason}")
+            _check_runtime(started, result.elapsed_seconds, config)
+
+            diff = _guarded_worktree_diff(tree)
+            if not diff.strip():
+                raise RuntimeError("motor degisiklik uretmedi")
+            verdict = guard.check_diff(diff)
+            if not verdict:
+                raise RuntimeError(f"diff guard reddetti: {verdict.reason}: {verdict.detail}")
+            _check_runtime(started, result.elapsed_seconds, config)
+
+            message = f"feat: resolve issue #{number}"
+            publish.commit_changes(tree, message, dry_run=False)
+            _check_runtime(started, result.elapsed_seconds, config)
+            publish.push_branch(tree, dry_run=False)
+            pr = publish.create_draft_pr(repo, number, tree.branch, message,
+                                         body=f"Implements {repo}#{number}.", dry_run=False)
+
+        publish.add_label(repo, number, "agent:done", dry_run=False)
+        return Outcome("implement", True, pr, output=result.output, prompt=prompt)
+    except (gh.GhError, gh.GhNotFound, worktree.WorktreeError, OSError,
+            RuntimeError, ValueError) as exc:
+        if not dry_run and working_set:
+            try:
+                publish.add_label(repo, number, "agent:blocked", dry_run=False)
+            except (gh.GhError, gh.GhNotFound):
+                pass
+        return Outcome("implement", False, str(exc))
+
+
+@dataclass
 class ReviewContext:
     repo: str
     number: int
@@ -147,6 +244,18 @@ def build_review_prompt(context: ReviewContext, config: Config | None = None) ->
     return "\n\n".join(parts)
 
 
+def build_implement_prompt(context: ImplementContext, config: Config | None = None) -> str:
+    """Kurallar + issue + varsa repo bağlamı."""
+    parts = [IMPLEMENT_INSTRUCTIONS, f"## Repo kurallari\n\n{_read_rules(config)}"]
+    if context.project_context:
+        parts.append(f"## Proje baglami\n\n{context.project_context}")
+    parts.append(
+        f"## Issue\n\n{context.repo}#{context.number} — {context.title}\n\n"
+        f"{context.body.strip() or '(aciklama yok)'}"
+    )
+    return "\n\n".join(parts)
+
+
 def find_rules(config: Config | None = None) -> Path | None:
     """Kural dosyasını arar: config → repo kökü → paket yanı."""
     candidates = []
@@ -182,12 +291,43 @@ def _fetch_project_context(repo: str) -> str:
     return raw.strip()[:4_000]
 
 
+def _read_project_context(root: Path) -> str:
+    path = root / "CONTEXT.md"
+    try:
+        return path.read_text(encoding="utf-8").strip()[:4_000] if path.is_file() else ""
+    except OSError:
+        return ""
+
+
+def _guarded_worktree_diff(tree: worktree.Worktree) -> str:
+    """Yeni dosyaları intent-to-add ile unified diff'e dahil eder."""
+    untracked = tree.git("ls-files", "--others", "--exclude-standard", "-z")
+    for path in (item for item in untracked.split("\0") if item):
+        verdict = guard.check_write(path, tree.path)
+        if not verdict:
+            raise RuntimeError(f"diff guard reddetti: {verdict.reason}: {verdict.detail}")
+        tree.git("add", "-N", "--", path)
+    return tree.git("diff", "--binary", "HEAD")
+
+
+def _check_runtime(started: float, engine_seconds: float, config: Config) -> None:
+    elapsed = max((time.monotonic() - started) / 60, engine_seconds / 60)
+    verdict = guard.check_runtime(elapsed, config.daemon.job_timeout_minutes)
+    if not verdict:
+        raise RuntimeError(f"{verdict.reason}: {verdict.detail}")
+
+
 def _handle_review(job: Job, config: Config, *, dry_run: bool) -> Outcome:
     return review_pull_request(job.repo, job.number, config, dry_run=dry_run)
 
 
+def _handle_implement(job: Job, config: Config, *, dry_run: bool) -> Outcome:
+    return implement_issue(job.repo, job.number, config, dry_run=dry_run)
+
+
 HANDLERS = {
     "review": _handle_review,
+    "implement": _handle_implement,
 }
 
 
