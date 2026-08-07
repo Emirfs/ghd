@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from ghd import poll
+from ghd import poll, publish
 from ghd.config import Config, GithubConfig
 
 CONFIG = Config(
@@ -117,17 +117,68 @@ class TestDerivePullRequestJobs:
 
     def test_unreviewed_pr_creates_review(self):
         jobs = poll.derive_jobs(
-            event(is_pull_request=True, ci_state="success", has_review=False), CONFIG)
+            event(is_pull_request=True, ci_state="success", head_sha="abc1234"), CONFIG)
+        assert [j.job_type for j in jobs] == [poll.JOB_REVIEW]
+        assert jobs[0].updated_at == "abc1234"
+
+    def test_draft_pr_is_reviewed(self):
+        jobs = poll.derive_jobs(
+            event(is_pull_request=True, ci_state="success", draft=True,
+                  head_sha="abc1234"), CONFIG)
         assert [j.job_type for j in jobs] == [poll.JOB_REVIEW]
 
-    def test_draft_pr_is_not_reviewed(self):
-        jobs = poll.derive_jobs(
-            event(is_pull_request=True, ci_state="success", has_review=False, draft=True), CONFIG)
+    def test_same_head_is_not_reviewed_twice(self):
+        body = publish.render_review("x.py:1: bug. fix.", CONFIG, head_sha="abc1234")
+        jobs = poll.derive_jobs(event(
+            is_pull_request=True, head_sha="abc1234", comments=(comment(body),),
+        ), CONFIG)
+        assert [j.job_type for j in jobs] == [poll.JOB_REVISE]
+
+    def test_new_head_is_reviewed_again(self):
+        body = publish.render_review("x.py:1: bug. fix.", CONFIG, head_sha="abc1234")
+        jobs = poll.derive_jobs(event(
+            is_pull_request=True, head_sha="def5678", comments=(comment(body),),
+        ), CONFIG)
+        assert [j.job_type for j in jobs] == [poll.JOB_REVIEW]
+
+    def test_no_findings_stops_chain(self):
+        body = publish.render_review("Bulgu yok.", CONFIG, head_sha="abc1234")
+        jobs = poll.derive_jobs(event(
+            is_pull_request=True, head_sha="abc1234", comments=(comment(body),),
+        ), CONFIG)
+        assert jobs == []
+
+    def test_only_latest_review_for_head_creates_revision(self):
+        first_body = publish.render_review("x.py:1: old bug. fix.", CONFIG,
+                                           head_sha="abc1234")
+        second_body = publish.render_review("x.py:2: new bug. fix.", CONFIG,
+                                            head_sha="abc1234")
+        first = comment(first_body, updated_at="2026-08-07T12:00:00Z")
+        second = {**comment(second_body, updated_at="2026-08-07T13:00:00Z"), "id": 2}
+        jobs = poll.derive_jobs(event(
+            is_pull_request=True, head_sha="abc1234", comments=(first, second),
+        ), CONFIG)
+        assert [j.job_type for j in jobs] == [poll.JOB_REVISE]
+        assert jobs[0].payload["comment_id"] == 2
+        assert "new bug" in jobs[0].payload["findings"]
+        assert jobs[0].engine == "codex"
+
+    def test_latest_clean_review_supersedes_old_findings(self):
+        finding = publish.render_review("x.py:1: bug. fix.", CONFIG, head_sha="abc1234")
+        clean = publish.render_review("Bulgu yok.", CONFIG, head_sha="abc1234")
+        jobs = poll.derive_jobs(event(
+            is_pull_request=True,
+            head_sha="abc1234",
+            comments=(
+                comment(finding, updated_at="2026-08-07T12:00:00Z"),
+                {**comment(clean, updated_at="2026-08-07T13:00:00Z"), "id": 2},
+            ),
+        ), CONFIG)
         assert jobs == []
 
     def test_pr_never_gets_triage_or_label(self):
         jobs = poll.derive_jobs(
-            event(is_pull_request=True, body="", labels=(), has_review=False), CONFIG)
+            event(is_pull_request=True, body="", labels=(), head_sha="abc1234"), CONFIG)
         assert [j.job_type for j in jobs] == [poll.JOB_REVIEW]
 
 

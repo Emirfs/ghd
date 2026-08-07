@@ -54,7 +54,7 @@ def test_cycle_polls_enqueues_and_obeys_job_cap(tmp_path, monkeypatch):
 def test_unsupported_job_is_blocked_without_stopping_cycle(tmp_path, monkeypatch):
     cfg = config(tmp_path)
     monkeypatch.setattr(daemon.poll, "poll",
-                        lambda unused: [job(1, "implement"), job(2)])
+                        lambda unused: [job(1, "triage"), job(2)])
     calls = []
     labels = []
     monkeypatch.setattr(daemon.dispatch, "run_job", lambda item, unused, *, dry_run:

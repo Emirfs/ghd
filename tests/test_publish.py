@@ -99,6 +99,10 @@ class TestRenderReview:
     def test_review_marker_is_present(self):
         assert publish.REVIEW_MARKER in publish.render_review("bulgu", CONFIG)
 
+    def test_head_sha_is_embedded_and_parsed(self):
+        body = publish.render_review("x.py:1: bug. fix.", CONFIG, head_sha="abc1234")
+        assert publish.parse_review(body) == ("abc1234", "x.py:1: bug. fix.")
+
     def test_poll_treats_it_as_bot_written(self):
         from ghd import poll
 
@@ -161,6 +165,22 @@ class TestAddComment:
         calls, _ = gh_calls
         assert publish.add_comment("Emirfs/ghd", 1, "govde", dry_run=False).action == "created"
         assert "POST" in calls[-1]
+
+
+class TestRevisionPush:
+    def test_push_existing_branch_has_no_force_flag(self, monkeypatch, tmp_path):
+        calls = []
+
+        class Tree:
+            branch = "fix/existing"
+
+            def git(self, *args):
+                calls.append(args)
+                return ""
+
+        publish.push_existing_branch(Tree(), dry_run=False)
+        assert calls == [("push", "origin", "HEAD:fix/existing")]
+        assert "force" not in " ".join(calls[0])
 
 
 class TestLabels:

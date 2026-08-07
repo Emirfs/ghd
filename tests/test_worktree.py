@@ -172,6 +172,31 @@ class TestSession:
         assert path.exists()
 
 
+class TestRevisionSession:
+    def test_checks_out_verified_remote_head_and_cleans_up(self, state: Path):
+        clone = worktree.repo_path(state, "Emirfs/ghd")
+        git(clone, "switch", "-c", "fix/review")
+        (clone / "fix.txt").write_text("fixed", encoding="utf-8")
+        git(clone, "add", "fix.txt")
+        git(clone, "commit", "-m", "fix: seed review branch")
+        head_sha = git(clone, "rev-parse", "HEAD").strip()
+        git(clone, "push", "origin", "fix/review")
+        git(clone, "switch", "main")
+
+        with worktree.revision_session(
+            state, "Emirfs/ghd", 18, "fix/review", head_sha,
+        ) as tree:
+            path = tree.path
+            assert tree.git("rev-parse", "HEAD").strip() == head_sha
+            assert tree.git("rev-parse", "--abbrev-ref", "HEAD").strip() == "HEAD"
+
+        assert not path.exists()
+
+    def test_rejects_changed_remote_head(self, state: Path):
+        with pytest.raises(worktree.WorktreeError, match="PR head degisti"):
+            worktree.create_revision(state, "Emirfs/ghd", 18, "main", "deadbee")
+
+
 class TestEnsureClone:
     def test_existing_clone_is_reused(self, state: Path, monkeypatch):
         def boom(*args, **kwargs):

@@ -10,8 +10,9 @@ from ghd.queue import Job
 CONFIG = Config(
     github=GithubConfig(owner="Emirfs", bot_marker="🤖 ghd"),
     daemon=DaemonConfig(job_timeout_minutes=7),
-    engines={"review": "omp"},
-    engine_settings={"omp": {"bin": "omp", "model": "gemini"}},
+    engines={"review": "omp", "implement": "codex"},
+    engine_settings={"omp": {"bin": "omp", "model": "gemini"},
+                     "codex": {"bin": "codex"}},
 )
 
 DIFF = "--- a/src/x.py\n+++ b/src/x.py\n+def f():\n+    return 1\n"
@@ -25,7 +26,8 @@ def fake_gh(monkeypatch):
             raise dispatch.gh.GhError(["api"], 1, "not found")
         if path.endswith("/comments"):
             return []
-        return {"title": "feat: x", "body": "Closes #1", "user": {"login": "Emirfs"}}
+        return {"title": "feat: x", "body": "Closes #1", "user": {"login": "Emirfs"},
+                "head": {"sha": "abc1234"}}
 
     def run(args, **kwargs):
         if args[:2] == ["pr", "diff"]:
@@ -98,8 +100,10 @@ class TestReviewPullRequest:
     def test_findings_are_published(self, fake_gh, fake_engine, monkeypatch):
         published: dict = {}
 
-        def publish_review(repo, number, findings, config, *, engine="", dry_run=True):
-            published.update(repo=repo, number=number, findings=findings, engine=engine)
+        def publish_review(repo, number, findings, config, *, engine="", head_sha="",
+                           dry_run=True):
+            published.update(repo=repo, number=number, findings=findings, engine=engine,
+                             head_sha=head_sha)
             from ghd.publish import CommentResult
             return CommentResult("created")
 
@@ -109,6 +113,145 @@ class TestReviewPullRequest:
         assert published["findings"] == "guard.py:10: bug. duzelt."
         assert published["engine"] == "omp"
 
+
+class TestRevisePullRequest:
+    def revision_job(self):
+        return Job(repo="Emirfs/ghd", number=1, job_type="revise", updated_at="t:9",
+                   payload={"comment_id": 9, "findings": "x.py:1: bug. fix.",
+                            "reviewed_head": "abc1234"})
+
+    def pull(self, *, repo="Emirfs/ghd", branch="fix/x"):
+        return {
+            "title": "fix: x", "body": "body",
+            "head": {"sha": "abc1234", "ref": branch,
+                     "repo": {"full_name": repo, "default_branch": "main"}},
+        }
+
+    def test_fork_is_rejected_before_engine(self, monkeypatch):
+        monkeypatch.setattr(dispatch.gh, "api", lambda path: self.pull(repo="fork/ghd"))
+        monkeypatch.setattr(dispatch.engines, "for_job",
+                            lambda *a: pytest.fail("engine should not be selected"))
+        outcome = dispatch.revise_pull_request(self.revision_job(), CONFIG, dry_run=False)
+        assert not outcome and "fork" in outcome.detail
+
+    def test_default_branch_head_is_rejected(self, monkeypatch):
+        monkeypatch.setattr(dispatch.gh, "api", lambda path: self.pull(branch="main"))
+        outcome = dispatch.revise_pull_request(self.revision_job(), CONFIG, dry_run=False)
+        assert not outcome and "default branch" in outcome.detail
+
+    def test_stale_review_is_rejected(self, monkeypatch):
+        pull = self.pull()
+        pull["head"]["sha"] = "def5678"
+        monkeypatch.setattr(dispatch.gh, "api", lambda path: pull)
+        outcome = dispatch.revise_pull_request(self.revision_job(), CONFIG, dry_run=False)
+        assert not outcome and "eski PR head" in outcome.detail
+
+    def test_dry_run_creates_no_worktree_write_or_process(self, monkeypatch):
+        seen = []
+        monkeypatch.setattr(dispatch.gh, "api", lambda path: self.pull())
+        monkeypatch.setattr(dispatch, "_fetch_project_context", lambda repo: "context")
+        monkeypatch.setattr(dispatch.worktree, "revision_session",
+                            lambda *a, **k: pytest.fail("worktree created"))
+        monkeypatch.setattr(dispatch.publish, "publish_revision_response",
+                            lambda *a, **k: pytest.fail("GitHub write"))
+
+        class Engine:
+            name = "codex"
+
+            def run(self, prompt, **kwargs):
+                seen.append(kwargs)
+                return EngineResult("codex")
+
+        monkeypatch.setattr(dispatch.engines, "for_job", lambda kind, cfg: Engine())
+        outcome = dispatch.revise_pull_request(self.revision_job(), CONFIG, dry_run=True)
+        assert outcome.ok
+        assert seen == [{"timeout_minutes": 7,
+                         "cwd": CONFIG.daemon.state_dir / "wt" / "emirfs-ghd" / "1",
+                         "dry_run": True}]
+
+    def test_guard_blocks_before_commit_and_push(self, monkeypatch, tmp_path):
+        from contextlib import contextmanager
+
+        class Tree:
+            path = tmp_path
+            branch = "fix/x"
+
+            def git(self, *args):
+                if args[0] == "ls-files":
+                    return ""
+                if args[0] == "diff":
+                    return "--- a/.env\n+++ b/.env\n+SECRET=x\n"
+                return ""
+
+        @contextmanager
+        def session(*args, **kwargs):
+            yield Tree()
+
+        class Engine:
+            name = "codex"
+
+            def run(self, *args, **kwargs):
+                return EngineResult("codex")
+
+        monkeypatch.setattr(dispatch.gh, "api", lambda path: self.pull())
+        monkeypatch.setattr(dispatch.engines, "for_job", lambda kind, cfg: Engine())
+        monkeypatch.setattr(dispatch.worktree, "revision_session", session)
+        monkeypatch.setattr(dispatch.publish, "commit_changes",
+                            lambda *a, **k: pytest.fail("commit called"))
+        monkeypatch.setattr(dispatch.publish, "push_existing_branch",
+                            lambda *a, **k: pytest.fail("push called"))
+        outcome = dispatch.revise_pull_request(self.revision_job(), CONFIG, dry_run=False)
+        assert not outcome and "guard reddetti" in outcome.detail
+
+    def test_findings_are_committed_pushed_and_answered(self, monkeypatch, tmp_path):
+        from contextlib import contextmanager
+
+        events = []
+
+        class Tree:
+            path = tmp_path
+            branch = "fix/x"
+
+            def git(self, *args):
+                if args[0] == "ls-files":
+                    return ""
+                if args[0] == "diff":
+                    return "--- a/x.py\n+++ b/x.py\n-old\n+fixed\n"
+                return ""
+
+        @contextmanager
+        def session(*args, **kwargs):
+            events.append("enter")
+            try:
+                yield Tree()
+            finally:
+                events.append("exit")
+
+        class Engine:
+            name = "codex"
+
+            def run(self, *args, **kwargs):
+                events.append("engine")
+                return EngineResult("codex", output="fixed")
+
+        monkeypatch.setattr(dispatch.gh, "api", lambda path: self.pull())
+        monkeypatch.setattr(dispatch.engines, "for_job", lambda kind, cfg: Engine())
+        monkeypatch.setattr(dispatch.worktree, "revision_session", session)
+        monkeypatch.setattr(dispatch.publish, "commit_changes",
+                            lambda *a, **k: events.append("commit"))
+        monkeypatch.setattr(dispatch.publish, "push_existing_branch",
+                            lambda *a, **k: events.append("push"))
+        monkeypatch.setattr(dispatch.publish, "publish_revision_response",
+                            lambda *a, **k: events.append("response")
+                            or dispatch.publish.CommentResult("created"))
+
+        outcome = dispatch.revise_pull_request(self.revision_job(), CONFIG, dry_run=False)
+
+        assert outcome.ok
+        assert events == ["enter", "engine", "commit", "push", "exit", "response"]
+
+
+class TestReviewFailures:
     def test_engine_failure_is_reported(self, fake_gh, fake_engine):
         _, stub = fake_engine
         stub.result = EngineResult("omp", ok=False, reason="zaman asimi (7 dk)")
@@ -199,7 +342,7 @@ class TestRunJob:
         assert dispatch.run_job(job, CONFIG, dry_run=True).ok
 
     def test_unsupported_job_type_fails_cleanly(self):
-        job = Job(repo="Emirfs/ghd", number=1, job_type="implement", updated_at="t")
+        job = Job(repo="Emirfs/ghd", number=1, job_type="triage", updated_at="t")
         outcome = dispatch.run_job(job, CONFIG, dry_run=True)
         assert not outcome
         assert "akis yok" in outcome.detail
