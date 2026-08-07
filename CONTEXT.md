@@ -20,6 +20,8 @@
 
 | Dosya | Sorumluluk |
 |---|---|
+| `config.py` | `config.toml` yükleyici + varsayılanlar, `agent:*` etiket tanımları |
+| `gh.py` | `gh` CLI sarmalayıcısı — tüm GitHub erişimi buradan |
 | `poll.py` | GitHub'ı tarar, iş üretir |
 | `queue.py` | sqlite kuyruk + dedupe (döngü kırıcı) |
 | `dispatch.py` | iş tipi → motor eşlemesi |
@@ -39,5 +41,7 @@ Makineye özel her şey `~/.ghd/` altında, repoya girmez:
 ## Değişmez kurallar
 
 - Ajan `main`'e yazmaz, merge etmez, force-push atmaz.
+- Her olay `(repo, number, updated_at, tip)` hash'i ile `seen_events`'e yazılır — aynı olay ikinci kez iş üretmez. İş başına tek deneme; başarısızsa `blocked`.
+- Ajanın kendi yorumu iş üretmez: yazar sahip **ve** gövde `bot_marker` ile başlıyorsa olay atlanır.
 - Ajan kullanıcının çalışma dizinlerine dokunmaz — her iş `~/.ghd/wt/` altında.
 - `rules/GITHUB-RULES.md` değişirse `sync-rules.ps1` çalıştırılır; hedef dosyalar elle düzenlenmez.
