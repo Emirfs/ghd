@@ -25,12 +25,12 @@
 | `poll.py` | GitHub'ı tarar, iş üretir |
 | `queue.py` | sqlite kuyruk + dedupe (döngü kırıcı) |
 | `dispatch.py` | iş tipi → motor eşlemesi |
-| `worktree.py` | izole git worktree yönetimi |
+| `worktree.py` | izole git worktree yönetimi (`~/.ghd/wt/`, klonlar `~/.ghd/repos/`) |
 | `publish.py` | commit / push / PR / yorum |
 | `gate.py` | safe-to-merge kontrolleri + commit status |
 | `docs.py` | README / AGENTS.md bayatlık taraması |
 | `scaffold.py` | proje iskeleti: eksikleri üret, `git mv` önerileri |
-| `guard.py` | komut + yol + secret denylist |
+| `guard.py` | komut + yol + secret denylist. Komut listesinin kaynağı `rules/GITHUB-RULES.md` madde 6 |
 | `engines/` | CLI sarmalayıcıları: codex, claude, omp, opencode, ollama |
 
 ## Repo dışı durum
