@@ -33,17 +33,21 @@ repos = [
 [engines]
 implement = "codex"
 fix_ci = "codex"
-review = "claude"
+review = "omp"          # Gemini: ucuz ve hacimli, review read-only
 docs_sync = "omp"
 structure_check = "omp"
 triage = "ollama"
 label = "ollama"
 gate_ai = "omp"
 
+# Hicbir motor API anahtari okumaz — hepsi kendi CLI oturumunu kullanir.
+# Yeni motor eklemek: buraya bir tablo yazmak. Kod degismez.
+
 [engines.omp]
 bin = "omp"
 model = "google-antigravity/gemini-3.6-flash-high"
-extra_args = ["-p", "--no-session"]
+# --no-tools: review ve triage okuma isi, motorun dosya yazmasina gerek yok
+extra_args = ["-p", "--no-session", "--no-tools"]
 
 [engines.codex]
 bin = "codex"
@@ -55,7 +59,10 @@ extra_args = ["-p"]
 
 [engines.ollama]
 bin = "ollama"
-model = "qwen2.5-coder:7b"
+extra_args = ["run"]
+model = "qwen3:4b"      # `ollama list` ile kurulu olani yaz
+model_flag = ""         # ollama modeli bayraksiz, pozisyonel alir
+prompt_via_stdin = true
 
 [gate]
 # safe-to-merge kapısı
