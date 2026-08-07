@@ -7,6 +7,7 @@ uygulanır.
 
 from __future__ import annotations
 
+import re
 import subprocess
 import time
 from dataclasses import dataclass, field
@@ -17,6 +18,10 @@ from .. import guard
 
 # Windows komut satiri siniri ~32k; prompt argüman olarak gidiyor.
 MAX_PROMPT_CHARS = 24_000
+
+# ollama TTY olmadan da spinner basar; qwen3 gibi modeller dusunme bloğu yazar.
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07")
+THINKING_RE = re.compile(r"^.*?\.\.\.done thinking\.\s*", re.DOTALL)
 
 
 class EngineError(RuntimeError):
@@ -61,7 +66,8 @@ class Engine:
     def run(self, prompt: str, *, timeout_minutes: int = 20, cwd: Path | None = None,
             dry_run: bool = False) -> EngineResult:
         """Motoru çalıştırır. `dry_run` ile hiçbir süreç başlatılmaz."""
-        prompt = truncate_prompt(prompt)
+        # Limit acikca gecilir: varsayilan parametre import aninda baglanir.
+        prompt = truncate_prompt(prompt, MAX_PROMPT_CHARS)
         command = self.build_command(prompt)
 
         verdict = guard.check_command(command)
@@ -101,17 +107,30 @@ class Engine:
                                        f"{(completed.stderr or '').strip()[:300]}",
                                 elapsed_seconds=elapsed, command=tuple(command))
 
-        return EngineResult(self.name, output=(completed.stdout or "").strip(),
+        return EngineResult(self.name, output=clean_output(completed.stdout or ""),
                             elapsed_seconds=elapsed, command=tuple(command))
 
 
+def clean_output(text: str) -> str:
+    """Motor çıktısından terminal süslerini ve düşünme bloğunu ayıklar."""
+    cleaned = ANSI_RE.sub("", text)
+    cleaned = THINKING_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
 def truncate_prompt(prompt: str, limit: int = MAX_PROMPT_CHARS) -> str:
-    """Uzun prompt'u keser — sondan değil ortadan, iki uç da bağlam taşır."""
+    """Uzun prompt'u keser — sondan değil ortadan, iki uç da bağlam taşır.
+
+    Sonuç `limit`i aşmaz: işaretçi metni de bütçeden düşülür.
+    """
     if len(prompt) <= limit:
         return prompt
-    head = limit * 2 // 3
-    tail = limit - head - 40
-    return f"{prompt[:head]}\n\n[... {len(prompt) - limit} karakter kirpildi ...]\n\n{prompt[-tail:]}"
+
+    marker = f"\n\n[... {len(prompt) - limit} karakter kirpildi ...]\n\n"
+    budget = max(limit - len(marker), 0)
+    head = budget * 2 // 3
+    tail = budget - head
+    return prompt[:head] + marker + (prompt[-tail:] if tail else "")
 
 
 def _merged_env(extra: dict[str, str]) -> dict[str, str] | None:
