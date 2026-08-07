@@ -36,6 +36,8 @@ Kurallar:
 - Sadece davranisi degistiren bulgulari yaz. Bicimlendirme ve stil notu yazma.
 - Bulgu yoksa sadece "Bulgu yok." yaz.
 - En fazla 15 bulgu; en ciddi olanlar once.
+- Diff kirpilmis olabilir ve sadece degisen satirlari gosterir. Bir isim
+  gorunmuyor diye "tanimlanmamis" deme — dosyanin gormedigin kismi var.
 """
 
 
@@ -130,7 +132,9 @@ def build_review_prompt(context: ReviewContext, config: Config | None = None) ->
     """Kurallar + PR bağlamı + diff."""
     diff = context.diff
     if len(diff) > MAX_DIFF_CHARS:
-        diff = f"{diff[:MAX_DIFF_CHARS]}\n\n[... diff kirpildi ...]"
+        dropped = len(diff) - MAX_DIFF_CHARS
+        diff = (f"{diff[:MAX_DIFF_CHARS]}\n\n"
+                f"[... {dropped} karakter kirpildi — diff burada bitmiyor ...]")
 
     parts = [REVIEW_INSTRUCTIONS, f"## Repo kurallari\n\n{_read_rules(config)}"]
     if context.project_context:

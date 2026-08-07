@@ -68,7 +68,9 @@ class TestPrompt:
     def test_long_diff_is_truncated(self):
         context = dispatch.ReviewContext("Emirfs/ghd", 1, "t", "b", "x" * 50_000)
         prompt = dispatch.build_review_prompt(context)
-        assert "diff kirpildi" in prompt
+        assert "kirpildi" in prompt
+        # Motor kirpilmayi bilmeli, yoksa gormedigi koda "tanimsiz" der.
+        assert "diff burada bitmiyor" in prompt
         assert len(prompt) < 50_000
 
     def test_missing_project_context_is_omitted(self, fake_gh):
