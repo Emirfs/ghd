@@ -1,0 +1,17 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+
+# Makineye özel yapılandırma — sadece config.example.toml versiyonlanır
+config.toml
+
+# Yerel durum (normalde ~/.ghd altında, yanlışlıkla repoya düşerse tutulmasın)
+*.sqlite
+*.sqlite-*
+audit.jsonl
+STOP

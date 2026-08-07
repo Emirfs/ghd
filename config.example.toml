@@ -1,0 +1,69 @@
+# ghd yapılandırması
+# Bu dosyayı config.toml olarak kopyala. config.toml versiyonlanmaz (makineye özel).
+
+[daemon]
+poll_interval_seconds = 300
+max_concurrent_jobs = 2
+job_timeout_minutes = 20
+state_dir = "~/.ghd"
+
+[github]
+owner = "Emirfs"
+# Ajanın yorumlarını kendi işi sanmaması için kullandığı önek
+bot_marker = "🤖 ghd"
+
+# İzlenen repolar. Yeni repo eklemek = buraya bir satır.
+repos = [
+  "ghd",
+  "spotify-widget",
+  "mnemo",
+  "mnemo-vault",
+  "embedded-libs",
+  "Bootloader-Sender",
+  "MobileUploader-For-RF-OTA-Update",
+  "mobile-stm32-programmer",
+  "ODU",
+  "stpm_bootloader",
+  "stpm_fcapp",
+  "stpm_testapp",
+  "STPM_FC_BOOTLOADER",
+]
+
+# İş tipi -> motor. Ucuz ve hacimli işler omp üzerinden Gemini'ye gider.
+[engines]
+implement = "codex"
+fix_ci = "codex"
+review = "claude"
+docs_sync = "omp"
+structure_check = "omp"
+triage = "ollama"
+label = "ollama"
+gate_ai = "omp"
+
+[engines.omp]
+bin = "omp"
+model = "google-antigravity/gemini-3.6-flash-high"
+extra_args = ["-p", "--no-session"]
+
+[engines.codex]
+bin = "codex"
+extra_args = ["exec"]
+
+[engines.claude]
+bin = "claude"
+extra_args = ["-p"]
+
+[engines.ollama]
+bin = "ollama"
+model = "qwen2.5-coder:7b"
+
+[gate]
+# safe-to-merge kapısı
+status_context = "ghd/safe-to-merge"
+require_linked_issue = true
+require_approval = false      # tek kişilik repolarda kapalı; ekip repolarında aç
+max_changed_files = 40
+max_changed_lines = 1500
+
+[scaffold]
+dry_run = true

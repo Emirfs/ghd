@@ -1,0 +1,43 @@
+# CONTEXT
+
+`ghd` — otonom GitHub ajan daemon'ı. Bir işe başlamadan önce bu haritayı oku, sonra sadece ilgili dosyayı aç.
+
+## Harita
+
+| Yol | Ne var |
+|---|---|
+| `rules/GITHUB-RULES.md` | **Tek kaynak.** Tüm ajanların uyduğu GitHub kuralları. Buradan 4 CLI'a ve her repoya dağıtılır. |
+| `rules/LAYOUT.md` | Proje iskeleti standardı. `scaffold` bunu uygular. |
+| `rules/AGENTS.template.md` | Repo içi `AGENTS.md` iskeleti. `{{CORE}}` ve `{{...}}` yer tutucuları doldurulur. |
+| `rules/templates/` | Proje tipi başına `README` / `CONTEXT` / `.gitignore` şablonları. |
+| `scripts/sync-rules.ps1` | Kuralları Claude / Codex / OpenCode / OMP / Gemini'ye dağıtır. Idempotent, `-WhatIf` destekli. |
+| `src/ghd/` | Daemon. Modül başına tek sorumluluk (aşağıda). |
+| `tests/` | pytest. Öncelik `guard` ve `gate` kurallarında. |
+| `docs/` | Mimari, iş tipleri, sorun giderme. |
+| `config.example.toml` | Yapılandırma şablonu. `config.toml` makineye özel, versiyonlanmaz. |
+
+## `src/ghd/` modülleri
+
+| Dosya | Sorumluluk |
+|---|---|
+| `poll.py` | GitHub'ı tarar, iş üretir |
+| `queue.py` | sqlite kuyruk + dedupe (döngü kırıcı) |
+| `dispatch.py` | iş tipi → motor eşlemesi |
+| `worktree.py` | izole git worktree yönetimi |
+| `publish.py` | commit / push / PR / yorum |
+| `gate.py` | safe-to-merge kontrolleri + commit status |
+| `docs.py` | README / AGENTS.md bayatlık taraması |
+| `scaffold.py` | proje iskeleti: eksikleri üret, `git mv` önerileri |
+| `guard.py` | komut + yol + secret denylist |
+| `engines/` | CLI sarmalayıcıları: codex, claude, omp, opencode, ollama |
+
+## Repo dışı durum
+
+Makineye özel her şey `~/.ghd/` altında, repoya girmez:
+`state.sqlite` · `audit.jsonl` · `wt/` (worktree'ler) · `STOP` (kill switch)
+
+## Değişmez kurallar
+
+- Ajan `main`'e yazmaz, merge etmez, force-push atmaz.
+- Ajan kullanıcının çalışma dizinlerine dokunmaz — her iş `~/.ghd/wt/` altında.
+- `rules/GITHUB-RULES.md` değişirse `sync-rules.ps1` çalıştırılır; hedef dosyalar elle düzenlenmez.
