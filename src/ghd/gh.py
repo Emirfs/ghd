@@ -51,8 +51,11 @@ def api(path: str, *, params: dict[str, str] | None = None, paginate: bool = Fal
         timeout: int = DEFAULT_TIMEOUT) -> Any:
     """`gh api` çağrısı, JSON döner."""
     args = ["api", path, "-H", "Accept: application/vnd.github+json"]
-    for key, value in (params or {}).items():
-        args += ["-f", f"{key}={value}"]
+    if params:
+        # -f verilince gh metodu POST'a cevirir; okuma cagrisinda GET zorlanmali.
+        args = ["api", "-X", "GET", path, "-H", "Accept: application/vnd.github+json"]
+        for key, value in params.items():
+            args += ["-f", f"{key}={value}"]
     if paginate:
         args.append("--paginate")
 
