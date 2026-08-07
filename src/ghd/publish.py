@@ -9,6 +9,7 @@ Yazan her fonksiyon `dry_run` ile kapatılabilir ve varsayılan kapalıdır.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
     from .worktree import Worktree
 
 REVIEW_MARKER = "<!-- ghd:review -->"
+REVIEW_HEAD_RE = re.compile(r"<!-- ghd:review head=([0-9a-fA-F]{7,64}) -->")
 
 
 @dataclass(frozen=True)
@@ -61,7 +63,20 @@ def upsert_sticky(repo: str, number: int, marker: str, body: str, *,
     return CommentResult("updated", comment_id, f"{repo}#{number}")
 
 
-def render_review(findings: str, config: Config, *, engine: str = "") -> str:
+def review_marker(head_sha: str) -> str:
+    return f"<!-- ghd:review head={head_sha} -->"
+
+
+def parse_review(body: str) -> tuple[str, str] | None:
+    """Marked review body as `(head SHA, findings)`."""
+    match = REVIEW_HEAD_RE.search(body or "")
+    if match is None:
+        return None
+    return match.group(1), body[match.end():].strip()
+
+
+def render_review(findings: str, config: Config, *, engine: str = "",
+                  head_sha: str = "") -> str:
     """Motor çıktısını review yorumuna sarar.
 
     Gövde `bot_marker` ile başlar — `poll`'un döngü kırıcısı yorumun kendi
@@ -69,8 +84,9 @@ def render_review(findings: str, config: Config, *, engine: str = "") -> str:
     olarak tanımaya yarar, yapışkanlık için değil.
     """
     body = (findings or "").strip() or "Bulgu yok."
+    marker = review_marker(head_sha) if head_sha else REVIEW_MARKER
     return (f"{config.github.bot_marker} review · motor: `{engine or 'bilinmiyor'}`\n"
-            f"{REVIEW_MARKER}\n\n{body}")
+            f"{marker}\n\n{body}")
 
 
 def add_comment(repo: str, number: int, body: str, *, dry_run: bool = True) -> CommentResult:
@@ -83,7 +99,8 @@ def add_comment(repo: str, number: int, body: str, *, dry_run: bool = True) -> C
 
 
 def publish_review(repo: str, number: int, findings: str, config: Config, *,
-                   engine: str = "", dry_run: bool = True) -> CommentResult:
+                   engine: str = "", head_sha: str = "",
+                   dry_run: bool = True) -> CommentResult:
     """Review bulgularını **yeni** yorum olarak yazar.
 
     Yapışkan değil: her koşum ayrı yorum. Review geçmişi PR'da kalmalı —
@@ -98,8 +115,16 @@ def publish_review(repo: str, number: int, findings: str, config: Config, *,
         names = ", ".join(sorted({name for name, _ in leaks}))
         return CommentResult("skipped", detail=f"motor ciktisinda sir deseni: {names}")
 
-    return add_comment(repo, number, render_review(findings, config, engine=engine),
+    return add_comment(repo, number, render_review(findings, config, engine=engine,
+                                                   head_sha=head_sha),
                        dry_run=dry_run)
+
+
+def publish_revision_response(repo: str, number: int, review_comment_id: int | None,
+                              config: Config, *, dry_run: bool = True) -> CommentResult:
+    reference = f" Review comment ID: {review_comment_id}." if review_comment_id else ""
+    body = f"{config.github.bot_marker} revision\n\nFindings addressed in a new commit.{reference}"
+    return add_comment(repo, number, body, dry_run=dry_run)
 
 
 def set_labels(repo: str, number: int, labels: list[str], *,
@@ -161,6 +186,18 @@ def push_branch(tree: Worktree, *, dry_run: bool = True) -> str:
         raise RuntimeError(f"push reddedildi: {verdict.reason}")
     tree.git("push", "-u", "origin", tree.branch)
     return f"push -u origin {tree.branch}"
+
+
+def push_existing_branch(tree: Worktree, *, dry_run: bool = True) -> str:
+    """Push detached revision commit to existing PR branch without rewriting history."""
+    if dry_run:
+        return f"[dry-run] push origin HEAD:{tree.branch}"
+    command = ["git", "push", "origin", f"HEAD:{tree.branch}"]
+    verdict = guard.check_command(command)
+    if not verdict:
+        raise RuntimeError(f"push reddedildi: {verdict.reason}")
+    tree.git("push", "origin", f"HEAD:{tree.branch}")
+    return f"push origin HEAD:{tree.branch}"
 
 
 def create_draft_pr(repo: str, number: int, branch: str, title: str, *,
