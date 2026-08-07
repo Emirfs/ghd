@@ -122,7 +122,7 @@ def cmd_review(args: argparse.Namespace) -> int:
     if args.show_prompt and outcome.prompt:
         print("\n--- prompt ---")
         print(outcome.prompt)
-    elif outcome.output and args.apply:
+    if outcome.output and args.apply:
         print("\n--- motor ciktisi ---")
         print(outcome.output)
     if not args.apply:

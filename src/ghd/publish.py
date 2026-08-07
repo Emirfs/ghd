@@ -57,15 +57,33 @@ def upsert_sticky(repo: str, number: int, marker: str, body: str, *,
 
 
 def render_review(findings: str, config: Config, *, engine: str = "") -> str:
-    """Motor çıktısını yapışkan review yorumuna sarar."""
+    """Motor çıktısını review yorumuna sarar.
+
+    Gövde `bot_marker` ile başlar — `poll`'un döngü kırıcısı yorumun kendi
+    işi olduğunu buradan anlar. İşaretçi ikinci satırda: yorumu ghd review'i
+    olarak tanımaya yarar, yapışkanlık için değil.
+    """
     body = (findings or "").strip() or "Bulgu yok."
-    footer = f"\n\n---\n`{config.github.bot_marker}` · motor: `{engine or 'bilinmiyor'}`"
-    return f"{REVIEW_MARKER}\n{config.github.bot_marker} review\n\n{body}{footer}"
+    return (f"{config.github.bot_marker} review · motor: `{engine or 'bilinmiyor'}`\n"
+            f"{REVIEW_MARKER}\n\n{body}")
+
+
+def add_comment(repo: str, number: int, body: str, *, dry_run: bool = True) -> CommentResult:
+    """Yeni yorum açar. Mevcut yorumlara dokunmaz."""
+    if dry_run:
+        return CommentResult("dry-run", detail=f"{repo}#{number} yeni yorum ({len(body)} karakter)")
+    gh.run(["api", "-X", "POST", f"/repos/{repo}/issues/{number}/comments",
+            "-f", f"body={body}"])
+    return CommentResult("created", detail=f"{repo}#{number}")
 
 
 def publish_review(repo: str, number: int, findings: str, config: Config, *,
                    engine: str = "", dry_run: bool = True) -> CommentResult:
-    """Review bulgularını tek yapışkan yorum olarak yazar.
+    """Review bulgularını **yeni** yorum olarak yazar.
+
+    Yapışkan değil: her koşum ayrı yorum. Review geçmişi PR'da kalmalı —
+    hangi bulgunun ne zaman çıktığı ve neyin düzeltildiği görünsün.
+    (Gate raporu tersine yapışkandır; o an geçerli durumu gösterir.)
 
     Motorun prompt'undaki bir sırrı geri yazma ihtimaline karşı çıktı önce
     taranır — sır bulunursa hiçbir şey yayımlanmaz.
@@ -75,8 +93,8 @@ def publish_review(repo: str, number: int, findings: str, config: Config, *,
         names = ", ".join(sorted({name for name, _ in leaks}))
         return CommentResult("skipped", detail=f"motor ciktisinda sir deseni: {names}")
 
-    body = render_review(findings, config, engine=engine)
-    return upsert_sticky(repo, number, REVIEW_MARKER, body, dry_run=dry_run)
+    return add_comment(repo, number, render_review(findings, config, engine=engine),
+                       dry_run=dry_run)
 
 
 def set_labels(repo: str, number: int, labels: list[str], *,

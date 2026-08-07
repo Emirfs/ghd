@@ -91,13 +91,19 @@ class TestUpsertSticky:
 
 
 class TestRenderReview:
-    def test_marker_leads_the_body(self):
+    def test_bot_marker_leads_so_the_loop_breaker_sees_it(self):
+        # poll.is_bot_actor govdenin bot_marker ile BASLAMASINI arar.
         body = publish.render_review("bulgu", CONFIG, engine="omp")
-        assert body.startswith(publish.REVIEW_MARKER)
+        assert body.startswith(CONFIG.github.bot_marker)
 
-    def test_bot_marker_is_present_for_the_loop_breaker(self):
+    def test_review_marker_is_present(self):
+        assert publish.REVIEW_MARKER in publish.render_review("bulgu", CONFIG)
+
+    def test_poll_treats_it_as_bot_written(self):
+        from ghd import poll
+
         body = publish.render_review("bulgu", CONFIG, engine="omp")
-        assert CONFIG.github.bot_marker in body
+        assert poll.is_bot_actor(CONFIG.github.owner, body, CONFIG)
 
     def test_engine_is_named(self):
         assert "omp" in publish.render_review("bulgu", CONFIG, engine="omp")
@@ -123,10 +129,38 @@ class TestPublishReview:
                                         dry_run=False)
         assert result.action == "created"
 
+    def test_every_run_opens_a_new_comment(self, gh_calls):
+        """Review geçmişi kalmalı — ikinci koşum birinciyi ezmez."""
+        calls, api = gh_calls
+        api.comments = [comment(f"{CONFIG.github.bot_marker} review\n"
+                                f"{publish.REVIEW_MARKER}\neski bulgu", 42)]
+        result = publish.publish_review("Emirfs/ghd", 1, "yeni bulgu", CONFIG,
+                                        dry_run=False)
+        assert result.action == "created"
+        assert "POST" in calls[-1]
+        assert not any("PATCH" in call for call in calls)
+
+    def test_existing_comments_are_not_even_read(self, gh_calls):
+        calls, api = gh_calls
+        publish.publish_review("Emirfs/ghd", 1, "bulgu", CONFIG, dry_run=False)
+        assert not any(call[0] == "api" and len(call) == 2 for call in calls)
+
     def test_dry_run_by_default(self, gh_calls):
         calls, _ = gh_calls
         assert publish.publish_review("Emirfs/ghd", 1, "bulgu", CONFIG).action == "dry-run"
         assert calls == []
+
+
+class TestAddComment:
+    def test_dry_run_writes_nothing(self, gh_calls):
+        calls, _ = gh_calls
+        assert publish.add_comment("Emirfs/ghd", 1, "govde").action == "dry-run"
+        assert calls == []
+
+    def test_posts_a_new_comment(self, gh_calls):
+        calls, _ = gh_calls
+        assert publish.add_comment("Emirfs/ghd", 1, "govde", dry_run=False).action == "created"
+        assert "POST" in calls[-1]
 
 
 class TestLabels:

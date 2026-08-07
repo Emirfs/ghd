@@ -26,7 +26,7 @@
 | `queue.py` | sqlite kuyruk + dedupe (döngü kırıcı) |
 | `dispatch.py` | iş tipi → motor eşlemesi + koşum. Şu an uçtan uca bağlı tek tip: `review` |
 | `worktree.py` | izole git worktree yönetimi (`~/.ghd/wt/`, klonlar `~/.ghd/repos/`) |
-| `publish.py` | yapışkan yorum (marker ile yerinde güncelleme), review yayını, etiket |
+| `publish.py` | yorum yazımı, review yayını, etiket. Gate raporu yapışkan (yerinde güncellenir), review her koşumda yeni yorum |
 | `gate.py` | safe-to-merge kontrolleri + commit status |
 | `docs.py` | README / AGENTS.md bayatlık taraması |
 | `scaffold.py` | proje iskeleti: eksikleri üret, `git mv` önerileri |
