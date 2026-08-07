@@ -6,7 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import __version__, scaffold
+from . import __version__, config as config_mod, gh, poll as poll_mod, queue, scaffold
 
 PROJECTS_ROOT = Path.home() / "Projects"
 
@@ -19,6 +19,13 @@ def _resolve_repo(name: str) -> Path:
     if candidate.is_dir():
         return candidate.resolve()
     raise SystemExit(f"repo bulunamadi: {name}")
+
+
+def _load_config(args: argparse.Namespace) -> config_mod.Config:
+    path = Path(args.config).expanduser() if getattr(args, "config", None) else None
+    if path is not None and not path.is_file():
+        raise SystemExit(f"config bulunamadi: {path}")
+    return config_mod.load(path)
 
 
 def cmd_scaffold(args: argparse.Namespace) -> int:
@@ -42,15 +49,109 @@ def cmd_scaffold(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_poll(args: argparse.Namespace) -> int:
+    cfg = _load_config(args)
+    if not cfg.github.repos:
+        raise SystemExit("config'te izlenen repo yok — config.example.toml'a bak")
+    if not gh.available():
+        raise SystemExit("gh CLI bulunamadi — https://cli.github.com")
+
+    jobs = poll_mod.poll(cfg, limit=args.limit)
+    if not jobs:
+        print("yeni is yok")
+        return 0
+
+    if args.dry_run:
+        print(f"{len(jobs)} is uretilecek (dry-run — kuyruga yazilmadi):")
+        for job in jobs:
+            print(f"  {job}")
+        return 0
+
+    with queue.session(cfg.daemon.db_path) as conn:
+        added = queue.enqueue_all(conn, jobs)
+
+    print(f"{len(added)}/{len(jobs)} is kuyruga yazildi ({len(jobs) - len(added)} tekrar):")
+    for job in added:
+        print(f"  {job}")
+    return 0
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    cfg = _load_config(args)
+    source = cfg.source or "(varsayilanlar — config.toml yok)"
+    print(f"config     : {source}")
+    print(f"state      : {cfg.daemon.state_dir}")
+    print(f"repolar    : {len(cfg.github.repos)}")
+    print(f"gh CLI     : {'var' if gh.available() else 'YOK'}")
+    print(f"STOP       : {'VAR — daemon is almaz' if cfg.daemon.stop_path.exists() else 'yok'}")
+
+    if cfg.engines:
+        print("\nmotorlar:")
+        for job_type, engine in sorted(cfg.engines.items()):
+            print(f"  {job_type:<16} {engine}")
+
+    if not cfg.daemon.db_path.exists():
+        print("\nkuyruk     : bos (state.sqlite yok)")
+        return 0
+
+    with queue.session(cfg.daemon.db_path) as conn:
+        stats = queue.counts(conn)
+        pending = queue.pending(conn, limit=args.limit)
+
+    print("\nkuyruk:")
+    if not stats:
+        print("  bos")
+    for status, count in sorted(stats.items()):
+        print(f"  {status:<10} {count}")
+
+    if pending:
+        print("\nsiradaki isler:")
+        for job in pending:
+            print(f"  #{job.id} {job}")
+    return 0
+
+
+def cmd_labels(args: argparse.Namespace) -> int:
+    cfg = _load_config(args)
+    repos = [args.repo] if args.repo else list(cfg.github.repos)
+    if not repos:
+        raise SystemExit("repo verilmedi ve config'te repo listesi bos")
+
+    for repo in repos:
+        full = cfg.github.full_name(repo)
+        print(full)
+        for name, description in config_mod.AGENT_LABELS.items():
+            print(f"  {gh.ensure_label(full, name, description, dry_run=args.dry_run)}")
+    if args.dry_run:
+        print("\n(dry-run — uygulamak icin --apply)")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ghd", description="Otonom GitHub ajan daemon'i")
     parser.add_argument("--version", action="version", version=f"ghd {__version__}")
+    parser.add_argument("--config", help="config.toml yolu (varsayilan: cwd, sonra ~/.ghd)")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_scaffold = sub.add_parser("scaffold", help="proje iskeleti standardini uygula")
     p_scaffold.add_argument("repo", help="repo adi veya yolu")
     p_scaffold.add_argument("--apply", action="store_true", help="gercekten uygula (varsayilan dry-run)")
     p_scaffold.set_defaults(func=cmd_scaffold)
+
+    p_poll = sub.add_parser("poll", help="GitHub'i tara, is uret")
+    p_poll.add_argument("--dry-run", action="store_true", help="kuyruga yazma, sadece listele")
+    p_poll.add_argument("--limit", type=int, default=100, help="taranacak azami olay sayisi")
+    p_poll.set_defaults(func=cmd_poll)
+
+    p_status = sub.add_parser("status", help="daemon durumu, motorlar, kuyruk")
+    p_status.add_argument("--limit", type=int, default=20, help="listelenecek is sayisi")
+    p_status.set_defaults(func=cmd_status)
+
+    p_labels = sub.add_parser("labels", help="agent:* etiketlerini olustur")
+    p_labels.add_argument("repo", nargs="?", help="repo adi (bos: config'teki tum repolar)")
+    p_labels.add_argument("--apply", dest="dry_run", action="store_false", default=True,
+                          help="gercekten olustur (varsayilan dry-run)")
+    p_labels.set_defaults(func=cmd_labels)
 
     args = parser.parse_args(argv)
     return args.func(args)

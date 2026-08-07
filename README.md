@@ -36,6 +36,9 @@ Gereksinimler: Python ≥3.12, `gh` CLI (authenticated), `git`. Opsiyonel: `olla
 
 ```powershell
 ghd status                  # daemon durumu, aktif motorlar, kuyruk
+ghd poll --dry-run          # GitHub'ı tara, üretilecek işleri listele (yazmaz)
+ghd poll                    # tara ve işleri kuyruğa yaz
+ghd labels <repo>           # agent:* etiketlerini oluştur (varsayılan dry-run)
 ghd scaffold <repo>         # proje iskeletini uygula (varsayılan dry-run)
 ghd run <repo> <issue>      # tek işi elle tetikle
 ghd gate <repo> <pr>        # safe-to-merge kapısını elle çalıştır
