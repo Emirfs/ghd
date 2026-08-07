@@ -9,6 +9,7 @@ from pathlib import Path
 from . import (
     __version__, config as config_mod, dispatch, gate, gh, poll as poll_mod, queue, scaffold,
 )
+from . import daemon as daemon_mod
 
 PROJECTS_ROOT = Path.home() / "Projects"
 
@@ -76,6 +77,11 @@ def cmd_poll(args: argparse.Namespace) -> int:
     for job in added:
         print(f"  {job}")
     return 0
+
+
+def cmd_daemon(args: argparse.Namespace) -> int:
+    cfg = _load_config(args)
+    return daemon_mod.run(cfg, once=args.once, dry_run=args.dry_run)
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -188,6 +194,12 @@ def main(argv: list[str] | None = None) -> int:
     p_poll.add_argument("--dry-run", action="store_true", help="kuyruga yazma, sadece listele")
     p_poll.add_argument("--limit", type=int, default=100, help="taranacak azami olay sayisi")
     p_poll.set_defaults(func=cmd_poll)
+
+    p_daemon = sub.add_parser("daemon", help="GitHub'i tara ve kuyruktaki isleri calistir")
+    p_daemon.add_argument("--once", action="store_true", help="tek tur donup cik")
+    p_daemon.add_argument("--dry-run", action="store_true",
+                          help="motoru ve GitHub yazmalarini calistirma")
+    p_daemon.set_defaults(func=cmd_daemon)
 
     p_status = sub.add_parser("status", help="daemon durumu, motorlar, kuyruk")
     p_status.add_argument("--limit", type=int, default=20, help="listelenecek is sayisi")
