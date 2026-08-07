@@ -9,6 +9,8 @@ from dataclasses import dataclass
 
 from . import gh
 from .config import Config
+# Modul adiyla degil: bu dosyada `publish` adinda bir fonksiyon var.
+from .publish import set_labels, upsert_sticky
 
 STICKY_MARKER = "<!-- ghd:merge-safety -->"
 GATE_LABELS = ("safe-to-merge", "needs-work", "risky")
@@ -112,19 +114,33 @@ def evaluate(facts: PullRequestFacts, config: Config) -> GateReport:
         not config.gate.require_linked_issue or bool(ISSUE_RE.search(facts.body))
     )
 
+    title_ok = bool(TITLE_RE.match(facts.title))
+    mergeable = facts.mergeable_state.lower() != "dirty"
+    approval_ok = bool(approvals) or not config.gate.require_approval
+    secret_free = SECRET_RE.search(facts.diff) is None
+
     results = (
-        CheckResult(1, "Title", bool(TITLE_RE.match(facts.title)), detail="conventional title required"),
-        CheckResult(2, "Description", description_ok, detail="description or linked issue missing"),
-        CheckResult(3, "Mergeable", facts.mergeable_state.lower() != "dirty", detail="merge conflict"),
+        CheckResult(1, "Title", title_ok,
+                    detail=_detail(title_ok, "conventional title required", "title ok")),
+        CheckResult(2, "Description", description_ok,
+                    detail=_detail(description_ok, "description or linked issue missing",
+                                   "description ok")),
+        CheckResult(3, "Mergeable", mergeable,
+                    detail=_detail(mergeable, "merge conflict", "no conflict")),
         CheckResult(4, "CI", not failed_checks, detail=_list_detail(failed_checks, "required checks green")),
         CheckResult(
             5,
             "Approval",
-            bool(approvals) or not config.gate.require_approval,
-            detail="approval required",
+            approval_ok,
+            detail=_detail(approval_ok, "approval required",
+                           f"{len(approvals)} approval(s)"),
         ),
-        CheckResult(6, "Stale approval", not stale, detail="commit added after last approval"),
-        CheckResult(7, "Self approval", not self_approved, detail="PR author approved own change"),
+        CheckResult(6, "Stale approval", not stale,
+                    detail=_detail(not stale, "commit added after last approval",
+                                   "approval current")),
+        CheckResult(7, "Self approval", not self_approved,
+                    detail=_detail(not self_approved, "PR author approved own change",
+                                   "no self approval")),
         CheckResult(
             8,
             "CODEOWNERS",
@@ -135,7 +151,8 @@ def evaluate(facts: PullRequestFacts, config: Config) -> GateReport:
                 else _list_detail(codeowner_missing, "owners approved")
             ),
         ),
-        CheckResult(9, "Secret", SECRET_RE.search(facts.diff) is None, detail="possible secret in diff"),
+        CheckResult(9, "Secret", secret_free,
+                    detail=_detail(secret_free, "possible secret in diff", "no secret found")),
         CheckResult(10, "Forbidden path", not forbidden, detail=_list_detail(forbidden, "paths allowed")),
         CheckResult(11, "Commit hygiene", not dirty_commits, detail=_list_detail(dirty_commits, "commits clean")),
         CheckResult(
@@ -151,9 +168,9 @@ def evaluate(facts: PullRequestFacts, config: Config) -> GateReport:
     return GateReport(results, state, label, facts.head_sha, config.gate.status_context)
 
 
-def fetch_facts(repo: str, number: int) -> PullRequestFacts:
+def fetch_facts(repo: str, number: int, config: Config | None = None) -> PullRequestFacts:
     """Bir PR için gereken düz veriyi GitHub'dan toplar."""
-    full_name = Config().github.full_name(repo)
+    full_name = (config or Config()).github.full_name(repo)
     pr = gh.api(f"/repos/{full_name}/pulls/{number}") or {}
     head_sha = pr.get("head", {}).get("sha", "")
     base_ref = pr.get("base", {}).get("ref", "")
@@ -225,33 +242,26 @@ def render_comment(report: GateReport) -> str:
     return "\n".join(lines)
 
 
-def find_sticky_comment(repo: str, number: int) -> int | None:
+def find_sticky_comment(repo: str, number: int, config: Config | None = None) -> int | None:
     """Mevcut yapışkan yorumun kimliğini bulur."""
-    full_name = Config().github.full_name(repo)
-    comments = gh.api(f"/repos/{full_name}/issues/{number}/comments", paginate=True) or []
-    for comment in comments:
-        if (comment.get("body") or "").lstrip().startswith(STICKY_MARKER):
-            return int(comment["id"])
-    return None
+    from .publish import find_sticky
+
+    full_name = (config or Config()).github.full_name(repo)
+    return find_sticky(full_name, number, STICKY_MARKER)
 
 
-def publish(repo: str, number: int, report: GateReport, *, dry_run: bool = True) -> str:
+def publish(repo: str, number: int, report: GateReport, *, config: Config | None = None,
+            dry_run: bool = True) -> str:
     """Yorum, commit status ve etiketi yayımlar; varsayılan yalnız plan döner."""
-    full_name = Config().github.full_name(repo)
+    full_name = (config or Config()).github.full_name(repo)
     if dry_run:
         return (
             f"[dry-run] {full_name}#{number}: comment, status={report.state} "
             f"context={report.status_context}, label={report.label}"
         )
 
-    body = render_comment(report)
-    comment_id = find_sticky_comment(full_name, number)
-    if comment_id is None:
-        gh.run(["api", "-X", "POST", f"/repos/{full_name}/issues/{number}/comments", "-f", f"body={body}"])
-        comment_action = "created"
-    else:
-        gh.run(["api", "-X", "PATCH", f"/repos/{full_name}/issues/comments/{comment_id}", "-f", f"body={body}"])
-        comment_action = "updated"
+    comment = upsert_sticky(full_name, number, STICKY_MARKER, render_comment(report),
+                            dry_run=False)
 
     gh.run([
         "api", "-X", "POST", f"/repos/{full_name}/statuses/{report.head_sha}",
@@ -264,11 +274,9 @@ def publish(repo: str, number: int, report: GateReport, *, dry_run: bool = True)
         if item.get("name", "") not in GATE_LABELS
     ]
     labels.append(report.label)
-    args = ["api", "-X", "PUT", f"/repos/{full_name}/issues/{number}/labels"]
-    for label in labels:
-        args += ["-f", f"labels[]={label}"]
-    gh.run(args)
-    return f"{full_name}#{number}: comment {comment_action}, status {report.state}, label {report.label}"
+    set_labels(full_name, number, labels, dry_run=False)
+    return (f"{full_name}#{number}: comment {comment.action}, "
+            f"status {report.state}, label {report.label}")
 
 
 def _effective_approvals(reviews: tuple[ReviewFact, ...]) -> tuple[ReviewFact, ...]:
@@ -381,6 +389,11 @@ def _fetch_codeowners(repo: str, ref: str) -> str:
         if content:
             return base64.b64decode(content).decode("utf-8", errors="replace")
     return ""
+
+
+def _detail(passed: bool, when_failed: str, when_passed: str = "") -> str:
+    """Geçen kontrol fail sebebini yazmasın — tablo yanıltıcı olmasın."""
+    return when_passed if passed else when_failed
 
 
 def _list_detail(items: list[str], empty: str) -> str:
