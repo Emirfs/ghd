@@ -6,7 +6,9 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import __version__, config as config_mod, gh, poll as poll_mod, queue, scaffold
+from . import (
+    __version__, config as config_mod, dispatch, gate, gh, poll as poll_mod, queue, scaffold,
+)
 
 PROJECTS_ROOT = Path.home() / "Projects"
 
@@ -111,6 +113,37 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_review(args: argparse.Namespace) -> int:
+    cfg = _load_config(args)
+    repo = cfg.github.full_name(args.repo)
+    outcome = dispatch.review_pull_request(repo, args.pr, cfg, dry_run=not args.apply)
+
+    print(outcome)
+    if args.show_prompt and outcome.output:
+        print("\n--- prompt ---")
+        print(outcome.output)
+    if not args.apply:
+        print("\n(dry-run — motoru calistirmak ve yorum yazmak icin --apply)")
+    return 0 if outcome.ok else 1
+
+
+def cmd_gate(args: argparse.Namespace) -> int:
+    cfg = _load_config(args)
+    repo = cfg.github.full_name(args.repo)
+    try:
+        facts = gate.fetch_facts(repo, args.pr)
+    except (gh.GhError, gh.GhNotFound) as exc:
+        raise SystemExit(f"PR okunamadi: {exc}")
+
+    report = gate.evaluate(facts, cfg)
+    print(gate.render_comment(report))
+    print()
+    print(gate.publish(repo, args.pr, report, config=cfg, dry_run=not args.apply))
+    if not args.apply:
+        print("\n(dry-run — yorum ve status yazmak icin --apply)")
+    return 0 if report.state == "success" else 1
+
+
 def cmd_labels(args: argparse.Namespace) -> int:
     cfg = _load_config(args)
     repos = [args.repo] if args.repo else list(cfg.github.repos)
@@ -146,6 +179,22 @@ def main(argv: list[str] | None = None) -> int:
     p_status = sub.add_parser("status", help="daemon durumu, motorlar, kuyruk")
     p_status.add_argument("--limit", type=int, default=20, help="listelenecek is sayisi")
     p_status.set_defaults(func=cmd_status)
+
+    p_review = sub.add_parser("review", help="PR'i motora inceletir, yapiskan yorum yazar")
+    p_review.add_argument("repo", help="repo adi")
+    p_review.add_argument("pr", type=int, help="PR numarasi")
+    p_review.add_argument("--apply", action="store_true",
+                          help="motoru calistir ve yorumu yaz (varsayilan dry-run)")
+    p_review.add_argument("--show-prompt", action="store_true",
+                          help="dry-run'da motora gidecek prompt'u yazdir")
+    p_review.set_defaults(func=cmd_review)
+
+    p_gate = sub.add_parser("gate", help="safe-to-merge kapisini calistir")
+    p_gate.add_argument("repo", help="repo adi")
+    p_gate.add_argument("pr", type=int, help="PR numarasi")
+    p_gate.add_argument("--apply", action="store_true",
+                        help="yorum, status ve etiketi yaz (varsayilan dry-run)")
+    p_gate.set_defaults(func=cmd_gate)
 
     p_labels = sub.add_parser("labels", help="agent:* etiketlerini olustur")
     p_labels.add_argument("repo", nargs="?", help="repo adi (bos: config'teki tum repolar)")
