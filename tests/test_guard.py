@@ -54,6 +54,89 @@ class TestDeniedCommands:
         assert bool(guard.check_command("git push --force")) is False
 
 
+class TestCommandBypasses:
+    """Reviewer'in PR #6'da buldugu kacis yollari — hepsi kapali kalmali."""
+
+    @pytest.mark.parametrize("command", [
+        # git kendi global bayraklari alt komuttan once gelebilir
+        "git -C /repo push --force",
+        "git -C C:/repo push --force",
+        "git --git-dir=/repo/.git push --force",
+        "git --work-tree /repo reset --hard",
+        "git -c user.name=x push --force",
+        "git --no-pager reset --hard",
+        "git -C /repo -c core.pager=cat branch -D feat/x",
+    ])
+    def test_git_global_flags_do_not_hide_subcommand(self, command: str):
+        assert not guard.check_command(command)
+
+    @pytest.mark.parametrize("command", [
+        "/usr/bin/git push --force",
+        '"C:/Program Files/Git/bin/git.exe" push --force',
+        r'"C:\Program Files\Git\bin\git.exe" push --force',
+        "/usr/local/bin/gh pr merge 2",
+        "GIT.EXE push --force",
+    ])
+    def test_full_path_does_not_bypass(self, command: str):
+        assert not guard.check_command(command)
+
+    def test_full_path_as_argv_entry(self):
+        assert not guard.check_command(
+            [r"C:\Program Files\Git\bin\git.exe", "push", "--force"])
+
+    @pytest.mark.parametrize("command", [
+        "git push -fu origin main",
+        "git push -uf origin main",
+        "git clean -f -d -x",
+        "git clean -xdf",
+        "git push --force=true origin main",
+    ])
+    def test_bundled_and_valued_flags_are_caught(self, command: str):
+        assert not guard.check_command(command)
+
+    @pytest.mark.parametrize("command", [
+        "env FOO=1 git push --force",
+        "sudo git reset --hard",
+        "nohup git push --force",
+        "FOO=1 BAR=2 git push --force",
+    ])
+    def test_wrappers_do_not_hide_command(self, command: str):
+        assert not guard.check_command(command)
+
+    @pytest.mark.parametrize("command", [
+        "git status && git push --force",
+        "git status; git reset --hard",
+        "pytest -q || git push --force",
+        "git log | git push --force",
+        "git add .\ngit push --force",
+    ])
+    def test_every_link_of_a_chain_is_checked(self, command: str):
+        assert not guard.check_command(command)
+
+    def test_command_substitution_is_checked(self):
+        assert not guard.check_command("echo $(git push --force)")
+        assert not guard.check_command("echo `git reset --hard`")
+
+    def test_quoted_program_is_normalized(self):
+        assert not guard.check_command('"git" push --force')
+
+    @pytest.mark.parametrize("command", [
+        "git -C /repo status",
+        "git -c user.name=x commit -m x",
+        "git clean -n",
+        "git push -u origin agent/7-x",
+        "git status && pytest -q",
+        "echo $(git rev-parse HEAD)",
+        "/usr/bin/git status",
+    ])
+    def test_honest_commands_still_pass(self, command: str):
+        assert guard.check_command(command)
+
+    def test_argv_list_is_one_command(self):
+        # Argv listesinde ayrac shell tarafindan yorumlanmaz, veri sayilir.
+        assert guard.check_command(["echo", "git push --force"])
+
+
 class TestBranchProtection:
     def test_protection_write_denied(self):
         assert not guard.check_command(
@@ -176,6 +259,19 @@ class TestCheckDiff:
     def test_forbidden_path_blocks(self):
         diff = "--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n+on: push\n"
         assert not guard.check_diff(diff)
+
+    def test_secret_in_filename_blocks(self):
+        name = "keys/ghp_" + "a" * 36 + ".txt"
+        diff = f"--- /dev/null\n+++ b/{name}\n+x\n"
+        verdict = guard.check_diff(diff)
+        assert not verdict
+        assert "dosya adinda" in verdict.reason
+
+    def test_password_containing_at_sign_is_caught(self):
+        assert guard.scan_secrets("postgres://user:p@ss@localhost:5432/db")
+
+    def test_passwordless_url_is_not_a_secret(self):
+        assert guard.scan_secrets("postgres://localhost:5432/db") == []
 
     def test_changed_paths_strips_git_prefix(self):
         diff = "--- a/src/x.py\n+++ b/src/x.py\n"

@@ -43,6 +43,26 @@ DENIED_FLAGS: tuple[tuple[str, str], ...] = (
 # Branch protection'a dokunan gh api cagrilari.
 PROTECTION_PATH_RE = re.compile(r"/branches/[^/]+/protection")
 
+# Programi calistirip devreden sarmalayicilar — asil komut bunlarin ardinda.
+WRAPPERS = ("env", "sudo", "doas", "nohup", "nice", "command", "time", "winpty", "stdbuf")
+
+# `git push` yerine `git -C /repo push` yazilabilir; alt komuttan once gelen
+# global bayraklar atlanmazsa denylist eslesmez.
+GIT_GLOBAL_WITH_VALUE = ("-C", "-c", "--git-dir", "--work-tree", "--namespace",
+                         "--exec-path", "--super-prefix", "--config-env")
+GIT_GLOBAL_FLAGS = ("--no-pager", "--paginate", "-p", "-P", "--bare", "--literal-pathspecs",
+                    "--no-replace-objects", "--no-optional-locks", "--glob-pathspecs",
+                    "--noglob-pathspecs", "--icase-pathspecs")
+
+# Zincirlenen komutlarin her halkasi ayri denetlenir.
+CHAIN_SEPARATORS = (";", "&&", "||", "|", "&", "\n")
+
+# Komut ikamesi: icerigi de bir komuttur, o da denetlenir.
+SUBSTITUTION_RE = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
+
+# Calistirilabilir uzantilari — tam yolla cagri denylist'i atlatmasin.
+_EXEC_SUFFIXES = (".exe", ".cmd", ".bat", ".com", ".ps1")
+
 # --- Yollar ----------------------------------------------------------------
 
 DENIED_PATHS: tuple[tuple[str, str], ...] = (
@@ -75,7 +95,9 @@ SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("google api key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     ("openai key", re.compile(r"\bsk-[A-Za-z0-9]{20,}\b")),
     ("anthropic key", re.compile(r"\bsk-ant-[A-Za-z0-9_-]{24,}\b")),
-    ("baglanti dizesi", re.compile(r"\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?)://[^\s:@/]+:[^\s:@/]+@")),
+    # Parola `@` icerebilir; son `@`'e kadar git ama `/` gecme — parolasiz
+    # `postgres://localhost:5432/db` eslesmemeli.
+    ("baglanti dizesi", re.compile(r"\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?)://[^\s:@/]+:[^\s/]+@")),
 )
 
 # Diff'te sadece eklenen satirlar taranir; silinen satirda sir zaten gitmis.
@@ -100,26 +122,64 @@ def _deny(reason: str, detail: str = "") -> Verdict:
 
 
 def check_command(command: str | Sequence[str]) -> Verdict:
-    """Komut çalıştırılabilir mi."""
-    tokens = _tokenize(command)
+    """Komut çalıştırılabilir mi.
+
+    Zincirin her halkası ve her komut ikamesi ayrı ayrı denetlenir — tek
+    halkanın masum olması komutu masum yapmaz.
+    """
+    links = split_commands(command)
+    if not links:
+        return _deny("bos komut")
+    for link in links:
+        verdict = _check_single(link)
+        if not verdict:
+            return verdict
+    return ALLOWED
+
+
+def split_commands(command: str | Sequence[str]) -> list[list[str]]:
+    """Komutu zincir ayraçlarından ve ikamelerden ayırıp token listelerine böler."""
+    if isinstance(command, str):
+        texts = [command]
+    else:
+        # Argv listesi zaten tek komuttur; ayrac icerse bile shell yorumlamaz.
+        return [[str(part) for part in command]]
+
+    links: list[list[str]] = []
+    for text in texts:
+        for inner in _substitutions(text):
+            links.extend(split_commands(inner))
+        stripped = SUBSTITUTION_RE.sub(" ", text)
+        for chunk in _split_on_separators(stripped):
+            tokens = _tokenize(chunk)
+            if tokens:
+                links.append(tokens)
+    return links
+
+
+def _check_single(tokens: list[str]) -> Verdict:
+    tokens = _strip_wrappers(tokens)
     if not tokens:
         return _deny("bos komut")
 
-    # Komut adi kucultulur; bayraklar kucultulmez — `-D` ile `-d` ayri komuttur.
-    head_tokens = [token.lower() for token in tokens]
-
+    # Bayraklar kucultulmez — `-D` ile `-d` ayri komuttur.
     for flag, reason in DENIED_FLAGS:
-        if flag in tokens:
+        if _flag_present(flag, tokens):
             return _deny(reason, flag)
+
+    program = _program_name(tokens[0])
+    args = _strip_git_globals(tokens[1:]) if program == "git" else tokens[1:]
+    head_tokens = [program] + [token.lower() for token in args]
 
     for reason, head, flags in DENIED_COMMANDS:
         if head_tokens[:len(head)] != list(head):
             continue
-        if all(flag in tokens for flag in flags):
-            return _deny(reason, " ".join(tokens[:len(head) + 2]))
+        if all(_flag_present(flag, args) for flag in flags):
+            return _deny(reason, " ".join([tokens[0], *args[:2]]))
 
-    if head_tokens[:2] == ["gh", "api"] and any(PROTECTION_PATH_RE.search(t) for t in tokens):
-        return _deny("branch protection degisikligi acik onay ister", " ".join(tokens[:3]))
+    if head_tokens[:2] == ["gh", "api"] and any(PROTECTION_PATH_RE.search(t) for t in args):
+        return _deny("branch protection degisikligi acik onay ister",
+                     " ".join(head_tokens[:3]))
 
     return ALLOWED
 
@@ -181,6 +241,9 @@ def check_diff(diff_text: str) -> Verdict:
         verdict = check_path(path)
         if not verdict:
             return _deny(f"yasak yol degismis: {verdict.reason}", path)
+        # Sir dosya adina da gomulebilir: `keys/ghp_....txt`
+        if scan_secrets(path):
+            return _deny("dosya adinda sir deseni", path)
     return ALLOWED
 
 
@@ -219,10 +282,80 @@ def first_violation(verdicts: Iterable[Verdict]) -> Verdict:
 def _tokenize(command: str | Sequence[str]) -> list[str]:
     if isinstance(command, str):
         try:
-            return shlex.split(command, posix=False)
+            tokens = shlex.split(command, posix=False)
         except ValueError:
-            return command.split()
+            tokens = command.split()
+        return [token.strip("'\"") for token in tokens]
     return [str(part) for part in command]
+
+
+def _split_on_separators(text: str) -> list[str]:
+    chunks = [text]
+    for separator in CHAIN_SEPARATORS:
+        chunks = [piece for chunk in chunks for piece in chunk.split(separator)]
+    return [chunk for chunk in chunks if chunk.strip()]
+
+
+def _substitutions(text: str) -> list[str]:
+    return [group for match in SUBSTITUTION_RE.finditer(text)
+            for group in match.groups() if group and group.strip()]
+
+
+def _program_name(token: str) -> str:
+    """Tam yolla çağrı denylist'i atlatmasın: `/usr/bin/git` → `git`."""
+    name = PurePosixPath(token.replace("\\", "/")).name.lower()
+    for suffix in _EXEC_SUFFIXES:
+        if name.endswith(suffix):
+            name = name[: -len(suffix)]
+            break
+    return name
+
+
+def _strip_wrappers(tokens: list[str]) -> list[str]:
+    """`env FOO=1 sudo git push --force` → `git push --force`."""
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if "=" in token and not token.startswith("-"):
+            index += 1  # VAR=deger onegi
+            continue
+        if _program_name(token) in WRAPPERS:
+            index += 1
+            continue
+        break
+    return tokens[index:]
+
+
+def _strip_git_globals(args: list[str]) -> list[str]:
+    """Alt komuttan önceki git global bayraklarını atlar."""
+    index = 0
+    while index < len(args):
+        token = args[index]
+        if token in GIT_GLOBAL_WITH_VALUE:
+            index += 2
+            continue
+        if any(token.startswith(f"{name}=") for name in GIT_GLOBAL_WITH_VALUE):
+            index += 1
+            continue
+        if token in GIT_GLOBAL_FLAGS:
+            index += 1
+            continue
+        break
+    return args[index:]
+
+
+def _flag_present(flag: str, tokens: Sequence[str]) -> bool:
+    """Bayrak komutta var mı — `--x=deger` ve `-abc` birleşik biçimleri dahil."""
+    if flag.startswith("--"):
+        return any(token == flag or token.startswith(f"{flag}=") for token in tokens)
+
+    # Kisa bayraklar birlesik yazilabilir: `-fdx` = `-f -d -x`.
+    needed = set(flag.lstrip("-"))
+    present: set[str] = set()
+    for token in tokens:
+        if token.startswith("-") and not token.startswith("--") and len(token) > 1:
+            present.update(token[1:].split("=")[0])
+    return needed.issubset(present)
 
 
 def _relative_posix(path: str | Path, root: Path | None) -> str | None:
