@@ -24,14 +24,14 @@
 | `gh.py` | `gh` CLI sarmalayıcısı — tüm GitHub erişimi buradan |
 | `poll.py` | GitHub'ı tarar, iş üretir |
 | `queue.py` | sqlite kuyruk + dedupe (döngü kırıcı) |
-| `dispatch.py` | iş tipi → motor eşlemesi |
+| `dispatch.py` | iş tipi → motor eşlemesi + koşum. Şu an uçtan uca bağlı tek tip: `review` |
 | `worktree.py` | izole git worktree yönetimi (`~/.ghd/wt/`, klonlar `~/.ghd/repos/`) |
-| `publish.py` | commit / push / PR / yorum |
+| `publish.py` | yapışkan yorum (marker ile yerinde güncelleme), review yayını, etiket |
 | `gate.py` | safe-to-merge kontrolleri + commit status |
 | `docs.py` | README / AGENTS.md bayatlık taraması |
 | `scaffold.py` | proje iskeleti: eksikleri üret, `git mv` önerileri |
 | `guard.py` | komut + yol + secret denylist. Komut listesinin kaynağı `rules/GITHUB-RULES.md` madde 6 |
-| `engines/` | CLI sarmalayıcıları: codex, claude, omp, opencode, ollama |
+| `engines/` | CLI sarmalayıcıları: codex, claude, omp, opencode, ollama. Süreç başlatan tek yer |
 
 ## Repo dışı durum
 
@@ -42,6 +42,8 @@ Makineye özel her şey `~/.ghd/` altında, repoya girmez:
 
 - Ajan `main`'e yazmaz, merge etmez, force-push atmaz.
 - Her olay `(repo, number, updated_at, tip)` hash'i ile `seen_events`'e yazılır — aynı olay ikinci kez iş üretmez. İş başına tek deneme; başarısızsa `blocked`.
+- Hiçbir motor API anahtarı okumaz — her biri kendi CLI oturumunu kullanır. Yeni motor eklemek `config.toml`'a bir tablo yazmaktır.
+- Motorun çıktısı GitHub'a yazılmadan önce sır taramasından geçer; motor prompt'undaki bir sırrı geri yazamaz.
 - Ajanın kendi yorumu iş üretmez: yazar sahip **ve** gövde `bot_marker` ile başlıyorsa olay atlanır.
 - Ajan kullanıcının çalışma dizinlerine dokunmaz — her iş `~/.ghd/wt/` altında.
 - `rules/GITHUB-RULES.md` değişirse `sync-rules.ps1` çalıştırılır; hedef dosyalar elle düzenlenmez.
