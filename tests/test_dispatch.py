@@ -139,6 +139,58 @@ class TestReviewPullRequest:
         assert "sir" in outcome.detail
 
 
+class TestRules:
+    """Kural dosyası review'in temeli — sessizce boş gitmemeli."""
+
+    def test_repo_layout_is_found(self):
+        assert dispatch.find_rules() is not None
+
+    def test_config_path_wins(self, tmp_path):
+        rules = tmp_path / "kendi-kurallarim.md"
+        rules.write_text("kural", encoding="utf-8")
+        cfg = Config(rules_path=rules)
+        assert dispatch.find_rules(cfg) == rules
+
+    def test_config_directory_is_searched(self, tmp_path):
+        (tmp_path / "rules").mkdir()
+        rules = tmp_path / "rules" / "GITHUB-RULES.md"
+        rules.write_text("kural", encoding="utf-8")
+        cfg = Config(source=tmp_path / "config.toml")
+        assert dispatch.find_rules(cfg) == rules
+
+    def test_missing_rules_fail_the_job(self, fake_gh, fake_engine, monkeypatch):
+        monkeypatch.setattr(dispatch, "RULES_SEARCH_PATHS", ())
+        outcome = dispatch.review_pull_request("Emirfs/ghd", 1, CONFIG, dry_run=False)
+        assert not outcome
+        assert "kural dosyasi bulunamadi" in outcome.detail
+
+    def test_rules_reach_the_prompt(self, fake_gh):
+        context = dispatch.fetch_review_context("Emirfs/ghd", 1)
+        assert "push --force" in dispatch.build_review_prompt(context)
+
+
+class TestOutcomeFields:
+    def test_prompt_and_output_are_separate(self, fake_gh, fake_engine, monkeypatch):
+        monkeypatch.setattr(dispatch.publish, "publish_review",
+                            lambda *a, **k: __import__("ghd.publish", fromlist=["x"])
+                            .CommentResult("created"))
+        outcome = dispatch.review_pull_request("Emirfs/ghd", 1, CONFIG, dry_run=False)
+        assert outcome.output == "guard.py:10: bug. duzelt."
+        assert "Repo kurallari" in outcome.prompt
+
+    def test_dry_run_carries_prompt_not_output(self, fake_gh, fake_engine):
+        outcome = dispatch.review_pull_request("Emirfs/ghd", 1, CONFIG, dry_run=True)
+        assert outcome.prompt
+        assert outcome.output == ""
+
+    def test_dry_run_failure_is_labelled(self, fake_gh, fake_engine):
+        _, stub = fake_engine
+        stub.result = EngineResult("omp", ok=False, reason="guard reddetti: merge")
+        outcome = dispatch.review_pull_request("Emirfs/ghd", 1, CONFIG, dry_run=True)
+        assert not outcome
+        assert "(dry-run)" in outcome.detail
+
+
 class TestRunJob:
     def test_review_job_is_routed(self, fake_gh, fake_engine):
         job = Job(repo="Emirfs/ghd", number=1, job_type="review", updated_at="t")

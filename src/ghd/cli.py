@@ -119,8 +119,11 @@ def cmd_review(args: argparse.Namespace) -> int:
     outcome = dispatch.review_pull_request(repo, args.pr, cfg, dry_run=not args.apply)
 
     print(outcome)
-    if args.show_prompt and outcome.output:
+    if args.show_prompt and outcome.prompt:
         print("\n--- prompt ---")
+        print(outcome.prompt)
+    elif outcome.output and args.apply:
+        print("\n--- motor ciktisi ---")
         print(outcome.output)
     if not args.apply:
         print("\n(dry-run — motoru calistirmak ve yorum yazmak icin --apply)")

@@ -16,7 +16,13 @@ from . import engines, gh, publish
 from .config import Config
 from .queue import Job
 
-RULES_PATH = Path(__file__).resolve().parents[2] / "rules" / "GITHUB-RULES.md"
+# Kural dosyasi paketin disinda (repo kokunde) durur. Kurulu pakette bulunmaz;
+# review kurallarsiz yapilmamali, o yuzden bulunamayinca is basarisiz olur.
+RULES_RELATIVE = Path("rules") / "GITHUB-RULES.md"
+RULES_SEARCH_PATHS = (
+    Path(__file__).resolve().parents[2] / RULES_RELATIVE,   # src layout: repo koku
+    Path(__file__).resolve().parent / RULES_RELATIVE,       # paket yanina kopyalanmissa
+)
 
 # Diff prompt'un yarisini gecmesin — kurallar ve baglam da sigmali.
 MAX_DIFF_CHARS = 12_000
@@ -38,7 +44,9 @@ class Outcome:
     job_type: str
     ok: bool
     detail: str = ""
+    # Motorun urettigi metin. Prompt ayri alanda — ikisi karismasin.
     output: str = ""
+    prompt: str = ""
 
     def __bool__(self) -> bool:
         return self.ok
@@ -63,27 +71,33 @@ def review_pull_request(repo: str, number: int, config: Config, *,
     except engines.EngineError as exc:
         return Outcome("review", False, str(exc))
 
+    if find_rules(config) is None:
+        return Outcome("review", False,
+                       "kural dosyasi bulunamadi — review kurallarsiz yapilmaz")
+
     try:
         context = fetch_review_context(repo, number)
     except (gh.GhError, gh.GhNotFound) as exc:
         return Outcome("review", False, f"PR okunamadi: {exc}")
 
-    prompt = build_review_prompt(context)
+    prompt = build_review_prompt(context, config)
     result = engine.run(prompt, timeout_minutes=config.daemon.job_timeout_minutes,
                         dry_run=dry_run)
     if not result:
-        return Outcome("review", False, f"{engine.name}: {result.reason}")
+        suffix = " (dry-run)" if dry_run else ""
+        return Outcome("review", False, f"{engine.name}: {result.reason}{suffix}",
+                       prompt=prompt)
 
     if dry_run:
         return Outcome("review", True,
                        f"[dry-run] {engine.name} calisacakti, prompt {len(prompt)} karakter",
-                       output=prompt)
+                       prompt=prompt)
 
     comment = publish.publish_review(repo, number, result.output, config,
                                      engine=engine.name, dry_run=False)
     if comment.action == "skipped":
-        return Outcome("review", False, comment.detail, output=result.output)
-    return Outcome("review", True, str(comment), output=result.output)
+        return Outcome("review", False, comment.detail, output=result.output, prompt=prompt)
+    return Outcome("review", True, str(comment), output=result.output, prompt=prompt)
 
 
 @dataclass
@@ -112,13 +126,13 @@ def fetch_review_context(repo: str, number: int) -> ReviewContext:
     )
 
 
-def build_review_prompt(context: ReviewContext) -> str:
+def build_review_prompt(context: ReviewContext, config: Config | None = None) -> str:
     """Kurallar + PR bağlamı + diff."""
     diff = context.diff
     if len(diff) > MAX_DIFF_CHARS:
         diff = f"{diff[:MAX_DIFF_CHARS]}\n\n[... diff kirpildi ...]"
 
-    parts = [REVIEW_INSTRUCTIONS, f"## Repo kurallari\n\n{_read_rules()}"]
+    parts = [REVIEW_INSTRUCTIONS, f"## Repo kurallari\n\n{_read_rules(config)}"]
     if context.project_context:
         parts.append(f"## Proje baglami\n\n{context.project_context}")
     parts.append(
@@ -129,11 +143,29 @@ def build_review_prompt(context: ReviewContext) -> str:
     return "\n\n".join(parts)
 
 
-def _read_rules() -> str:
+def find_rules(config: Config | None = None) -> Path | None:
+    """Kural dosyasını arar: config → repo kökü → paket yanı."""
+    candidates = []
+    if config is not None and config.rules_path is not None:
+        candidates.append(config.rules_path)
+    if config is not None and config.source is not None:
+        candidates.append(config.source.parent / RULES_RELATIVE)
+    candidates.extend(RULES_SEARCH_PATHS)
+
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _read_rules(config: Config | None = None) -> str:
+    path = find_rules(config)
+    if path is None:
+        return ""
     try:
-        return RULES_PATH.read_text(encoding="utf-8")
+        return path.read_text(encoding="utf-8")
     except OSError:
-        return "(kural dosyasi okunamadi)"
+        return ""
 
 
 def _fetch_project_context(repo: str) -> str:
