@@ -1,0 +1,132 @@
+"""Motor sözleşmesi ve koşum katmanı.
+
+Bir motor, prompt alıp metin döndüren bir CLI'dır. Süreç başlatan tek yer
+burasıdır — komut `guard`'dan geçmeden çalışmaz, duvar saati limiti burada
+uygulanır.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Sequence
+
+from .. import guard
+
+# Windows komut satiri siniri ~32k; prompt argüman olarak gidiyor.
+MAX_PROMPT_CHARS = 24_000
+
+
+class EngineError(RuntimeError):
+    """Motor çalıştırılamadı."""
+
+
+@dataclass
+class EngineResult:
+    engine: str
+    output: str = ""
+    ok: bool = True
+    reason: str = ""
+    elapsed_seconds: float = 0.0
+    command: tuple[str, ...] = ()
+
+    def __bool__(self) -> bool:
+        return self.ok
+
+
+@dataclass
+class Engine:
+    """Bir CLI motorunun yapılandırması."""
+
+    name: str
+    bin: str
+    extra_args: tuple[str, ...] = ()
+    model: str = ""
+    model_flag: str = "--model"
+    # Prompt'u argüman yerine stdin'den veren motorlar icin.
+    prompt_via_stdin: bool = False
+    env: dict[str, str] = field(default_factory=dict)
+
+    def build_command(self, prompt: str) -> list[str]:
+        args = [self.bin, *self.extra_args]
+        if self.model:
+            # ollama modeli bayraksiz, pozisyonel bekler: `ollama run <model>`.
+            args += [self.model_flag, self.model] if self.model_flag else [self.model]
+        if not self.prompt_via_stdin:
+            args.append(prompt)
+        return args
+
+    def run(self, prompt: str, *, timeout_minutes: int = 20, cwd: Path | None = None,
+            dry_run: bool = False) -> EngineResult:
+        """Motoru çalıştırır. `dry_run` ile hiçbir süreç başlatılmaz."""
+        prompt = truncate_prompt(prompt)
+        command = self.build_command(prompt)
+
+        verdict = guard.check_command(command)
+        if not verdict:
+            return EngineResult(self.name, ok=False,
+                                reason=f"guard reddetti: {verdict.reason}",
+                                command=tuple(command))
+
+        if dry_run:
+            return EngineResult(self.name, output="", ok=True,
+                                reason="dry-run — motor calistirilmadi",
+                                command=tuple(command))
+
+        started = time.monotonic()
+        try:
+            completed = subprocess.run(
+                command,
+                input=prompt if self.prompt_via_stdin else None,
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=timeout_minutes * 60,
+                cwd=str(cwd) if cwd else None,
+                env=_merged_env(self.env),
+            )
+        except FileNotFoundError:
+            return EngineResult(self.name, ok=False, reason=f"{self.bin} bulunamadi",
+                                command=tuple(command))
+        except subprocess.TimeoutExpired:
+            elapsed = time.monotonic() - started
+            return EngineResult(self.name, ok=False,
+                                reason=f"zaman asimi ({timeout_minutes} dk)",
+                                elapsed_seconds=elapsed, command=tuple(command))
+
+        elapsed = time.monotonic() - started
+        if completed.returncode != 0:
+            return EngineResult(self.name, output=completed.stdout or "", ok=False,
+                                reason=f"cikis kodu {completed.returncode}: "
+                                       f"{(completed.stderr or '').strip()[:300]}",
+                                elapsed_seconds=elapsed, command=tuple(command))
+
+        return EngineResult(self.name, output=(completed.stdout or "").strip(),
+                            elapsed_seconds=elapsed, command=tuple(command))
+
+
+def truncate_prompt(prompt: str, limit: int = MAX_PROMPT_CHARS) -> str:
+    """Uzun prompt'u keser — sondan değil ortadan, iki uç da bağlam taşır."""
+    if len(prompt) <= limit:
+        return prompt
+    head = limit * 2 // 3
+    tail = limit - head - 40
+    return f"{prompt[:head]}\n\n[... {len(prompt) - limit} karakter kirpildi ...]\n\n{prompt[-tail:]}"
+
+
+def _merged_env(extra: dict[str, str]) -> dict[str, str] | None:
+    if not extra:
+        return None
+    import os
+
+    merged = dict(os.environ)
+    merged.update(extra)
+    return merged
+
+
+def command_text(command: Sequence[str]) -> str:
+    """Log için komutu kısaltarak yazar — prompt argümanı satırı doldurmasın."""
+    parts = []
+    for token in command:
+        parts.append(token if len(token) <= 40 else f"{token[:37]}...")
+    return " ".join(parts)
