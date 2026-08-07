@@ -70,6 +70,8 @@ class Config:
     engines: dict[str, str] = field(default_factory=dict)
     # motor adi -> motor ayarlari (bin, model, extra_args)
     engine_settings: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Kural dosyasi paketin disinda durur; kurulu pakette yolu buradan verilir.
+    rules_path: Path | None = None
     source: Path | None = None
 
     def engine_for(self, job_type: str) -> str | None:
@@ -129,11 +131,13 @@ def _from_dict(raw: dict[str, Any], source: Path | None = None) -> Config:
         max_changed_files=int(gate_raw.get("max_changed_files", 40)),
         max_changed_lines=int(gate_raw.get("max_changed_lines", 1500)),
     )
+    rules_raw = raw.get("rules_path") or daemon_raw.get("rules_path")
     return Config(
         daemon=daemon,
         github=github,
         gate=gate,
         engines=engines,
         engine_settings=engine_settings,
+        rules_path=Path(rules_raw).expanduser() if rules_raw else None,
         source=source,
     )
