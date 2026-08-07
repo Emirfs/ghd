@@ -152,11 +152,3 @@ class TestRunJob:
 
     def test_supported_lists_review(self):
         assert "review" in dispatch.supported()
-
-
-class TestGuardOutput:
-    def test_clean_output_allowed(self):
-        assert dispatch.guard_output("guard.py:10: bug")
-
-    def test_secret_denied(self):
-        assert not dispatch.guard_output("AKIAIOSFODNN7EXAMPLE")

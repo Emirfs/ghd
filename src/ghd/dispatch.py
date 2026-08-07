@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import engines, gh, guard, publish
+from . import engines, gh, publish
 from .config import Config
 from .queue import Job
 
@@ -158,12 +158,3 @@ HANDLERS = {
 def supported() -> tuple[str, ...]:
     """Şu an uçtan uca koşabilen iş tipleri."""
     return tuple(HANDLERS)
-
-
-def guard_output(text: str) -> guard.Verdict:
-    """Motor çıktısı yayımlanabilir mi."""
-    leaks = guard.scan_secrets(text)
-    if leaks:
-        return guard.Verdict(False, "motor ciktisinda sir deseni",
-                             ", ".join(sorted({name for name, _ in leaks})))
-    return guard.ALLOWED

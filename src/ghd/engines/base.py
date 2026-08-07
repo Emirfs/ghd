@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import re
 import subprocess
+import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Sequence
+from typing import Iterator, Sequence
 
 from .. import guard
 
@@ -52,14 +54,21 @@ class Engine:
     model_flag: str = "--model"
     # Prompt'u argüman yerine stdin'den veren motorlar icin.
     prompt_via_stdin: bool = False
+    # Prompt'u gecici dosyaya yazip `<onek><yol>` argümani veren motorlar icin.
+    # omp uzun prompt'u argüman olarak alinca access violation ile cokuyor.
+    prompt_file_prefix: str = ""
     env: dict[str, str] = field(default_factory=dict)
 
-    def build_command(self, prompt: str) -> list[str]:
+    def build_command(self, prompt: str, prompt_path: Path | None = None) -> list[str]:
         args = [self.bin, *self.extra_args]
         if self.model:
             # ollama modeli bayraksiz, pozisyonel bekler: `ollama run <model>`.
             args += [self.model_flag, self.model] if self.model_flag else [self.model]
-        if not self.prompt_via_stdin:
+        if self.prompt_via_stdin:
+            return args
+        if self.prompt_file_prefix:
+            args.append(f"{self.prompt_file_prefix}{prompt_path or '<prompt>'}")
+        else:
             args.append(prompt)
         return args
 
@@ -81,6 +90,13 @@ class Engine:
                                 reason="dry-run — motor calistirilmadi",
                                 command=tuple(command))
 
+        if self.prompt_file_prefix:
+            with _prompt_file(prompt) as path:
+                return self._spawn(self.build_command(prompt, path), prompt, timeout_minutes, cwd)
+        return self._spawn(command, prompt, timeout_minutes, cwd)
+
+    def _spawn(self, command: list[str], prompt: str, timeout_minutes: int,
+               cwd: Path | None) -> EngineResult:
         started = time.monotonic()
         try:
             completed = subprocess.run(
@@ -109,6 +125,21 @@ class Engine:
 
         return EngineResult(self.name, output=clean_output(completed.stdout or ""),
                             elapsed_seconds=elapsed, command=tuple(command))
+
+
+@contextmanager
+def _prompt_file(prompt: str) -> Iterator[Path]:
+    """Prompt'u geçici dosyaya yazar, koşum bitince siler."""
+    handle = tempfile.NamedTemporaryFile("w", suffix=".md", encoding="utf-8", delete=False)
+    try:
+        handle.write(prompt)
+        handle.close()
+        yield Path(handle.name)
+    finally:
+        try:
+            Path(handle.name).unlink()
+        except OSError:
+            pass
 
 
 def clean_output(text: str) -> str:

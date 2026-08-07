@@ -61,9 +61,9 @@ class TestBuild:
 
 class TestCommandShape:
     def test_model_is_passed_with_flag(self):
-        command = engines.build("omp", CONFIG).build_command("PROMPT")
+        command = engines.build("omp", CONFIG).build_command("PROMPT", Path("p.md"))
         assert command == ["omp", "-p", "--no-session", "--model",
-                           "google-antigravity/gemini-3.6-flash-high", "PROMPT"]
+                           "google-antigravity/gemini-3.6-flash-high", "@p.md"]
 
     def test_ollama_takes_model_positionally_and_prompt_on_stdin(self):
         engine = engines.build("ollama", CONFIG)
@@ -159,6 +159,52 @@ class TestTruncate:
         monkeypatch.setattr(base, "MAX_PROMPT_CHARS", 100)
         engines.build("omp", CONFIG).run("y" * 5_000, dry_run=False)
         assert len(calls[0]["command"][-1]) <= 100
+
+
+class TestPromptFile:
+    """omp uzun prompt'u argüman olarak alinca cokuyor; @dosya ile veriliyor."""
+
+    def test_omp_uses_file_prefix_by_default(self):
+        assert engines.build("omp", Config()).prompt_file_prefix == "@"
+
+    def test_prompt_goes_to_a_file_not_the_argv(self, fake_run):
+        calls, _ = fake_run
+        engines.build("omp", CONFIG).run("UZUN " * 5_000, dry_run=False)
+        argument = calls[0]["command"][-1]
+        assert argument.startswith("@")
+        assert "UZUN" not in argument
+
+    def test_file_contains_the_prompt_and_is_removed(self, monkeypatch):
+        seen: dict = {}
+
+        def run(command, **kwargs):
+            path = Path(command[-1][1:])
+            seen["path"] = path
+            seen["content"] = path.read_text(encoding="utf-8")
+            return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
+
+        monkeypatch.setattr(base.subprocess, "run", run)
+        engines.build("omp", CONFIG).run("PROMPT ICERIGI", dry_run=False)
+        assert seen["content"] == "PROMPT ICERIGI"
+        assert not seen["path"].exists()
+
+    def test_file_is_removed_even_when_the_engine_fails(self, monkeypatch):
+        seen: dict = {}
+
+        def boom(command, **kwargs):
+            seen["path"] = Path(command[-1][1:])
+            raise subprocess.TimeoutExpired(cmd="omp", timeout=1)
+
+        monkeypatch.setattr(base.subprocess, "run", boom)
+        result = engines.build("omp", CONFIG).run("PROMPT", dry_run=False)
+        assert not result
+        assert not seen["path"].exists()
+
+    def test_dry_run_creates_no_file(self, fake_run):
+        calls, _ = fake_run
+        result = engines.build("omp", CONFIG).run("PROMPT", dry_run=True)
+        assert result.ok
+        assert calls == []
 
 
 class TestCleanOutput:

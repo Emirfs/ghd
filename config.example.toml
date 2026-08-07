@@ -48,6 +48,8 @@ bin = "omp"
 model = "google-antigravity/gemini-3.6-flash-high"
 # --no-tools: review ve triage okuma isi, motorun dosya yazmasina gerek yok
 extra_args = ["-p", "--no-session", "--no-tools"]
+# Uzun prompt argümana sigmiyor (omp access violation ile cokuyor); @dosya ile gider
+prompt_file_prefix = "@"
 
 [engines.codex]
 bin = "codex"

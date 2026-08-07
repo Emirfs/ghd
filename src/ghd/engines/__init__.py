@@ -12,7 +12,9 @@ from .base import Engine, EngineError, EngineResult, MAX_PROMPT_CHARS, truncate_
 
 # Yapilandirmada tablo yoksa kullanilan varsayilanlar.
 DEFAULTS: dict[str, dict[str, object]] = {
-    "omp": {"bin": "omp", "extra_args": ("-p", "--no-session")},
+    # omp uzun prompt'u argüman olarak alinca cokuyor; `@dosya` ile veriliyor.
+    "omp": {"bin": "omp", "extra_args": ("-p", "--no-session", "--no-tools"),
+            "prompt_file_prefix": "@"},
     "codex": {"bin": "codex", "extra_args": ("exec",)},
     "claude": {"bin": "claude", "extra_args": ("-p",)},
     "opencode": {"bin": "opencode", "extra_args": ("run",)},
@@ -43,6 +45,7 @@ def build(name: str, config: Config) -> Engine:
         # `or` degil: bos model_flag "bayraksiz, pozisyonel" demek (ollama).
         model_flag=str(settings["model_flag"]) if "model_flag" in settings else "--model",
         prompt_via_stdin=bool(settings.get("prompt_via_stdin", False)),
+        prompt_file_prefix=str(settings.get("prompt_file_prefix") or ""),
         env={str(k): str(v) for k, v in (settings.get("env") or {}).items()},
     )
 
