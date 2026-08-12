@@ -33,7 +33,7 @@ repos = [
 [engines]
 implement = "codex"
 fix_ci = "codex"
-review = "omp"          # Gemini: ucuz ve hacimli, review read-only
+review = "codex_review" # Terra: kod dogrulugu icin daha guclu review
 docs_sync = "omp"
 structure_check = "omp"
 triage = "ollama"
@@ -46,7 +46,7 @@ gate_ai = "omp"
 [engines.omp]
 bin = "omp"
 model = "google-antigravity/gemini-3.6-flash-high"
-# --no-tools: review ve triage okuma isi, motorun dosya yazmasina gerek yok
+# --no-tools: docs/structure/gate on taramasinda motorun dosya yazmasina gerek yok
 extra_args = ["-p", "--no-session", "--no-tools"]
 # Uzun prompt argümana sigmiyor (omp access violation ile cokuyor); @dosya ile gider
 prompt_file_prefix = "@"
@@ -54,6 +54,11 @@ prompt_file_prefix = "@"
 [engines.codex]
 bin = "codex"
 extra_args = ["exec"]
+
+[engines.codex_review]
+bin = "codex"
+model = "gpt-5.6-terra"
+extra_args = ["exec", "--sandbox", "read-only", "--ephemeral"]
 
 [engines.claude]
 bin = "claude"
