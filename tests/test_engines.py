@@ -10,10 +10,13 @@ from ghd.config import Config
 from ghd.engines import base
 
 CONFIG = Config(
-    engines={"review": "omp", "triage": "ollama", "implement": "codex"},
+    engines={"review": "codex_review", "triage": "ollama", "implement": "codex"},
     engine_settings={
         "omp": {"bin": "omp", "extra_args": ["-p", "--no-session"],
-                "model": "google-antigravity/gemini-3.6-flash-high"},
+                 "model": "google-antigravity/gemini-3.6-flash-high"},
+        "codex_review": {"bin": "codex", "extra_args": ["exec", "--sandbox", "read-only",
+                                                         "--ephemeral"],
+                         "model": "gpt-5.6-terra"},
         "ollama": {"bin": "ollama", "model": "qwen3:4b"},
     },
 )
@@ -52,7 +55,15 @@ class TestBuild:
         assert engines.build("yenimotor", Config()).bin == "yenimotor"
 
     def test_for_job_uses_mapping(self):
-        assert engines.for_job("review", CONFIG).name == "omp"
+        engine = engines.for_job("review", CONFIG)
+        assert engine.name == "codex_review"
+        assert engine.bin == "codex"
+        assert engine.model == "gpt-5.6-terra"
+
+    def test_review_profile_does_not_change_implement_profile(self):
+        engine = engines.for_job("implement", CONFIG)
+        assert engine.name == "codex"
+        assert engine.model == ""
 
     def test_unmapped_job_raises(self):
         with pytest.raises(engines.EngineError):
@@ -64,6 +75,13 @@ class TestCommandShape:
         command = engines.build("omp", CONFIG).build_command("PROMPT", Path("p.md"))
         assert command == ["omp", "-p", "--no-session", "--model",
                            "google-antigravity/gemini-3.6-flash-high", "@p.md"]
+
+    def test_review_uses_terra_in_read_only_ephemeral_mode(self):
+        command = engines.for_job("review", CONFIG).build_command("PROMPT")
+        assert command == [
+            "codex", "exec", "--sandbox", "read-only", "--ephemeral",
+            "--model", "gpt-5.6-terra", "PROMPT",
+        ]
 
     def test_ollama_takes_model_positionally_and_prompt_on_stdin(self):
         engine = engines.build("ollama", CONFIG)
