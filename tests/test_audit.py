@@ -151,16 +151,17 @@ def test_conflict_is_resolved_by_implement_engine(tmp_path, monkeypatch):
     seen = {}
 
     class Engine:
+        extra_args = ("--no-tools",)
+
         def run(self, prompt, **kwargs):
             seen.update(prompt=prompt, **kwargs)
-            return EngineResult("codex")
+            return EngineResult("omp", output='{"x.py": "fixed\\n"}')
 
     outputs = {
-        ("diff", "--", "x.py"): "conflict diff",
-        ("status", "--porcelain"): "UU x.py",
         ("ls-files", "-u"): "",
         ("diff", "--cached"): "diff --git a/x.py b/x.py\n+fixed",
     }
+    (tmp_path / "x.py").write_text("<<<<<<< HEAD\na\n=======\nb\n>>>>>>> old\n")
     git_calls = []
     monkeypatch.setattr(audit.engines, "for_job", lambda kind, cfg: Engine())
     monkeypatch.setattr(audit, "_git_output",
@@ -173,7 +174,8 @@ def test_conflict_is_resolved_by_implement_engine(tmp_path, monkeypatch):
     audit._resolve_conflicts(entry, tmp_path, ["x.py"], cfg)
     assert seen["cwd"] == tmp_path
     assert seen["timeout_minutes"] == 9
-    assert "x.py" in seen["prompt"]
+    assert "<<<<<<< HEAD" in seen["prompt"]
+    assert (tmp_path / "x.py").read_text() == "fixed\n"
     assert ["git", "add", "--", "x.py"] in git_calls
 
 
@@ -182,12 +184,35 @@ def test_conflict_engine_cannot_change_unrelated_files(tmp_path, monkeypatch):
                         {"sha": "abcdef1234567"})
 
     class Engine:
-        def run(self, prompt, **kwargs):
-            return EngineResult("codex")
+        extra_args = ("--no-tools",)
 
+        def run(self, prompt, **kwargs):
+            return EngineResult("omp", output='{"x.py": "fixed", "unrelated.py": "bad"}')
+
+    (tmp_path / "x.py").write_text("conflict")
     monkeypatch.setattr(audit.engines, "for_job", lambda kind, cfg: Engine())
-    monkeypatch.setattr(audit, "_git_output", lambda command, root: (
-        "conflict" if command[1] == "diff" else "UU x.py\n M unrelated.py"
-    ))
     with pytest.raises(audit.AuditError, match="kapsam disi"):
+        audit._resolve_conflicts(entry, tmp_path, ["x.py"], Config())
+
+
+def test_conflict_markers_are_rejected(tmp_path, monkeypatch):
+    entry = audit.Entry("id", "ts", "commit", "Emirfs/ghd", None, {"sha": "abcdef1"})
+
+    class Engine:
+        extra_args = ("--no-tools",)
+
+        def run(self, prompt, **kwargs):
+            return EngineResult("omp", output='{"x.py": "<<<<<<< HEAD\\nnot fixed"}')
+
+    (tmp_path / "x.py").write_text("conflict")
+    monkeypatch.setattr(audit.engines, "for_job", lambda kind, cfg: Engine())
+    with pytest.raises(audit.AuditError, match="marker"):
+        audit._resolve_conflicts(entry, tmp_path, ["x.py"], Config())
+
+
+def test_conflict_engine_must_be_read_only(tmp_path, monkeypatch):
+    entry = audit.Entry("id", "ts", "commit", "Emirfs/ghd", None, {"sha": "abcdef1"})
+    engine = type("Engine", (), {"extra_args": ("exec",)})()
+    monkeypatch.setattr(audit.engines, "for_job", lambda kind, cfg: engine)
+    with pytest.raises(audit.AuditError, match="read-only"):
         audit._resolve_conflicts(entry, tmp_path, ["x.py"], Config())

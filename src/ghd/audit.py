@@ -182,6 +182,11 @@ def _revert_commit(entry: Entry, state_dir: Path, config: Config | None) -> dict
         shutil.rmtree(root)
     root.parent.mkdir(parents=True, exist_ok=True)
     gh.run(["repo", "clone", entry.repo, str(root)], timeout=600)
+    source_branch = str(entry.detail.get("branch") or "")
+    if source_branch and _run_git(["git", "merge-base", "--is-ancestor", sha, "HEAD"],
+                                  root, check=False).returncode != 0:
+        _run_guarded_git(["git", "fetch", "origin", source_branch], root)
+        _run_guarded_git(["git", "switch", "--detach", "FETCH_HEAD"], root)
     _run_guarded_git(["git", "switch", "-c", branch], root)
     revert = _run_git(["git", "revert", "--no-commit", sha], root, check=False)
     conflicted = _git_output(["git", "diff", "--name-only", "--diff-filter=U"], root).splitlines()
@@ -202,25 +207,34 @@ def _resolve_conflicts(entry: Entry, root: Path, conflicted: list[str],
     if config is None:
         raise AuditError(f"revert conflict: {', '.join(conflicted)}; cozum motoru yok")
     try:
-        engine = engines.for_job("implement", config)
+        engine = engines.for_job("review", config)
     except engines.EngineError as exc:
         raise AuditError(f"revert conflict cozum motoru bulunamadi: {exc}") from exc
-    conflict_diff = _git_output(["git", "diff", "--", *conflicted], root)
+    if not _read_only_engine(engine):
+        raise AuditError("revert conflict motoru read-only/no-tools degil")
+    files = {path: (root / path).read_text(encoding="utf-8", errors="replace")
+             for path in conflicted}
     prompt = (
-        "Resolve this git revert conflict. Edit only the listed conflicted files. "
-        "Preserve current intended behavior while removing the target commit's changes. "
-        "Do not run git commands, commit, push, or modify unrelated files.\n\n"
+        "Resolve this git revert conflict. Return only a JSON object mapping each listed "
+        "path to its complete resolved file content. Include every listed path and no others. "
+        "Preserve current intended behavior while removing the target commit's changes.\n\n"
         f"Target commit: {entry.detail.get('sha')}\n"
-        f"Conflicted files: {', '.join(conflicted)}\n\n{conflict_diff}"
+        f"Conflicted files:\n{json.dumps(files, ensure_ascii=False)}"
     )
     result = engine.run(prompt, timeout_minutes=config.daemon.job_timeout_minutes,
                         cwd=root, dry_run=False)
     if not result:
         raise AuditError(f"revert conflict cozulemedi: {result.reason}")
-    changed = _git_output(["git", "status", "--porcelain"], root).splitlines()
-    paths = {line[3:].strip() for line in changed if len(line) > 3}
-    if paths - set(conflicted):
-        raise AuditError(f"conflict motoru kapsam disi dosya degistirdi: {', '.join(sorted(paths - set(conflicted)))}")
+    resolved = _json_object(result.output)
+    if set(resolved) != set(conflicted) or not all(isinstance(value, str) for value in resolved.values()):
+        raise AuditError("conflict motoru eksik veya kapsam disi dosya dondurdu")
+    for path, content in resolved.items():
+        if re.search(r"(?m)^(<<<<<<<|=======|>>>>>>>)", content):
+            raise AuditError(f"conflict marker kaldi: {path}")
+        verdict = guard.check_write(path, root)
+        if not verdict:
+            raise AuditError(f"conflict yazimi reddedildi: {verdict.reason}: {path}")
+        (root / path).write_text(content, encoding="utf-8")
     for path in conflicted:
         _run_guarded_git(["git", "add", "--", path], root)
     unresolved = _git_output(["git", "ls-files", "-u"], root)
@@ -230,6 +244,24 @@ def _resolve_conflicts(entry: Entry, root: Path, conflicted: list[str],
     verdict = guard.check_diff(diff)
     if not verdict:
         raise AuditError(f"conflict diff guard reddetti: {verdict.reason}: {verdict.detail}")
+
+
+def _read_only_engine(engine: engines.Engine) -> bool:
+    args = set(engine.extra_args)
+    return "--no-tools" in args or ("--sandbox" in args and "read-only" in args)
+
+
+def _json_object(output: str) -> dict[str, Any]:
+    text = output.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE)
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise AuditError("conflict motoru gecerli JSON dondurmedi") from exc
+    if not isinstance(value, dict):
+        raise AuditError("conflict motoru JSON nesnesi dondurmedi")
+    return value
 
 
 def _run_guarded_git(command: list[str], cwd: Path) -> None:
