@@ -72,7 +72,7 @@ def run(args: list[str], *, timeout: int = DEFAULT_TIMEOUT, check: bool = True) 
         raise GhNotFound("gh CLI bulunamadi — https://cli.github.com")
 
     env = None
-    if _app_auth is not None:
+    if _app_auth is not None and args[:2] != ["repo", "clone"]:
         env = dict(os.environ)
         env["GH_TOKEN"] = _installation_token(_app_auth)
     result = subprocess.run(

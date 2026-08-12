@@ -106,6 +106,20 @@ class TestAppAuth:
         gh.run(["api", "/user"])
         assert calls[0]["env"]["GH_TOKEN"] == "installation-token"
 
+    def test_repo_clone_preserves_normal_gh_auth(self, monkeypatch, tmp_path):
+        gh.configure(GithubConfig(app_id=1, app_private_key=tmp_path / "app.pem"))
+        monkeypatch.setattr(gh, "_installation_token",
+                            lambda auth: pytest.fail("App token requested for clone"))
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append(kwargs)
+            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+        monkeypatch.setattr(gh.subprocess, "run", run)
+        gh.run(["repo", "clone", "Emirfs/ghd", str(tmp_path / "repo")])
+        assert calls[0]["env"] is None
+
     def test_installation_token_is_cached(self, monkeypatch):
         auth = gh._AppAuth(1, Path("app.pem"), "Emirfs", "cached", time.time() + 600)
         monkeypatch.setattr(gh, "_app_jwt", lambda value: pytest.fail("JWT regenerated"))
