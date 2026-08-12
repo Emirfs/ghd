@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import engines, gh, guard, publish, worktree
+from . import docs, engines, gh, guard, publish, worktree
 from .config import Config
 from .queue import Job
 
@@ -59,7 +59,6 @@ Kurallar:
 - Worktree disina ve yasak yollara yazma.
 - Bitirmeden ilgili testleri calistir.
 """
-
 
 @dataclass
 class Outcome:
@@ -425,10 +424,16 @@ def _handle_revise(job: Job, config: Config, *, dry_run: bool) -> Outcome:
     return revise_pull_request(job, config, dry_run=dry_run)
 
 
+def _handle_docs_sync(job: Job, config: Config, *, dry_run: bool) -> Outcome:
+    result = docs.sync(job.repo, config, dry_run=dry_run)
+    return Outcome("docs_sync", result.ok, result.detail, result.output, result.prompt)
+
+
 HANDLERS = {
     "review": _handle_review,
     "implement": _handle_implement,
     "revise": _handle_revise,
+    "docs_sync": _handle_docs_sync,
 }
 
 

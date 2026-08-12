@@ -7,7 +7,9 @@ uygulanır.
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -24,6 +26,9 @@ MAX_PROMPT_CHARS = 24_000
 # ollama TTY olmadan da spinner basar; qwen3 gibi modeller dusunme bloğu yazar.
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07")
 THINKING_RE = re.compile(r"^.*?\.\.\.done thinking\.\s*", re.DOTALL)
+OMP_CLIENTS_EEXIST_RE = re.compile(
+    r"EEXIST: file already exists, mkdir ['\"]([^'\"]+[\\/]clients)['\"]"
+)
 
 
 class EngineError(RuntimeError):
@@ -98,8 +103,29 @@ class Engine:
     def _spawn(self, command: list[str], prompt: str, timeout_minutes: int,
                cwd: Path | None) -> EngineResult:
         started = time.monotonic()
+        completed = self._run_process(command, prompt, timeout_minutes, cwd)
+        if (isinstance(completed, subprocess.CompletedProcess)
+                and completed.returncode != 0
+                and self.name == "omp"
+                and _clear_stale_omp_runtime(completed.stderr or "")):
+            completed = self._run_process(command, prompt, timeout_minutes, cwd)
+        if isinstance(completed, EngineResult):
+            return completed
+
+        elapsed = time.monotonic() - started
+        if completed.returncode != 0:
+            return EngineResult(self.name, output=completed.stdout or "", ok=False,
+                                reason=f"cikis kodu {completed.returncode}: "
+                                       f"{(completed.stderr or '').strip()[:300]}",
+                                elapsed_seconds=elapsed, command=tuple(command))
+
+        return EngineResult(self.name, output=clean_output(completed.stdout or ""),
+                            elapsed_seconds=elapsed, command=tuple(command))
+
+    def _run_process(self, command: list[str], prompt: str, timeout_minutes: int,
+                     cwd: Path | None) -> subprocess.CompletedProcess[str] | EngineResult:
         try:
-            completed = subprocess.run(
+            return subprocess.run(
                 command,
                 input=prompt if self.prompt_via_stdin else None,
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -111,20 +137,9 @@ class Engine:
             return EngineResult(self.name, ok=False, reason=f"{self.bin} bulunamadi",
                                 command=tuple(command))
         except subprocess.TimeoutExpired:
-            elapsed = time.monotonic() - started
             return EngineResult(self.name, ok=False,
-                                reason=f"zaman asimi ({timeout_minutes} dk)",
-                                elapsed_seconds=elapsed, command=tuple(command))
-
-        elapsed = time.monotonic() - started
-        if completed.returncode != 0:
-            return EngineResult(self.name, output=completed.stdout or "", ok=False,
-                                reason=f"cikis kodu {completed.returncode}: "
-                                       f"{(completed.stderr or '').strip()[:300]}",
-                                elapsed_seconds=elapsed, command=tuple(command))
-
-        return EngineResult(self.name, output=clean_output(completed.stdout or ""),
-                            elapsed_seconds=elapsed, command=tuple(command))
+                                 reason=f"zaman asimi ({timeout_minutes} dk)",
+                                 command=tuple(command))
 
 
 @contextmanager
@@ -147,6 +162,36 @@ def clean_output(text: str) -> str:
     cleaned = ANSI_RE.sub("", text)
     cleaned = THINKING_RE.sub("", cleaned)
     return cleaned.strip()
+
+
+def _clear_stale_omp_runtime(stderr: str) -> bool:
+    match = OMP_CLIENTS_EEXIST_RE.search(stderr)
+    if match is None:
+        return False
+    clients = Path(match.group(1)).resolve()
+    runtime_root = (Path.home() / ".omp" / "run" / "daemons").resolve()
+    try:
+        clients.relative_to(runtime_root)
+    except ValueError:
+        return False
+    if clients.name.lower() != "clients" or clients.parent.parent != runtime_root:
+        return False
+    stale = runtime_root / f"{clients.parent.name}.stale-{time.time_ns()}"
+    for attempt in range(5):
+        try:
+            os.replace(clients.parent, stale)
+            break
+        except FileNotFoundError:
+            return True
+        except PermissionError:
+            if attempt == 4:
+                return False
+            time.sleep(0.2)
+    try:
+        shutil.rmtree(stale)
+    except OSError:
+        pass
+    return True
 
 
 def truncate_prompt(prompt: str, limit: int = MAX_PROMPT_CHARS) -> str:

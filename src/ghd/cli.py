@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from . import (
-    __version__, config as config_mod, dispatch, gate, gh, poll as poll_mod, queue, scaffold,
+    __version__, config as config_mod, dispatch, docs, gate, gh, poll as poll_mod, queue, scaffold,
 )
 from . import daemon as daemon_mod
 
@@ -146,6 +146,16 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0 if outcome.ok else 1
 
 
+def cmd_docs(args: argparse.Namespace) -> int:
+    cfg = _load_config(args)
+    repo = cfg.github.full_name(args.repo)
+    outcome = docs.sync(repo, cfg, dry_run=not args.apply)
+    print(outcome)
+    if not args.apply:
+        print("\n(dry-run — taramak, motoru calistirmak ve draft PR acmak icin --apply)")
+    return 0 if outcome.ok else 1
+
+
 def cmd_gate(args: argparse.Namespace) -> int:
     cfg = _load_config(args)
     repo = cfg.github.full_name(args.repo)
@@ -223,6 +233,12 @@ def main(argv: list[str] | None = None) -> int:
     run_mode.add_argument("--apply", dest="dry_run", action="store_false",
                           help="motoru calistir, commit/push et ve draft PR ac")
     p_run.set_defaults(func=cmd_run, dry_run=True)
+
+    p_docs = sub.add_parser("docs", help="dokumantasyon bayatligini tara ve duzelt")
+    p_docs.add_argument("repo", help="repo adi")
+    p_docs.add_argument("--apply", action="store_true",
+                        help="tara, motoru calistir ve draft PR ac (varsayilan dry-run)")
+    p_docs.set_defaults(func=cmd_docs)
 
     p_gate = sub.add_parser("gate", help="safe-to-merge kapisini calistir")
     p_gate.add_argument("repo", help="repo adi")

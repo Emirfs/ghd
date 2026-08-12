@@ -105,6 +105,76 @@ class TestRun:
         assert not result
         assert "model bulunamadi" in result.reason
 
+    def test_omp_stale_clients_runtime_is_removed_and_retried(self, monkeypatch, tmp_path):
+        clients = Path.home() / ".omp" / "run" / "daemons" / "deadbeef" / "clients"
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append(command)
+            if len(calls) == 1:
+                return subprocess.CompletedProcess(
+                    command, 1, stdout="",
+                    stderr=f"EEXIST: file already exists, mkdir '{clients}'",
+                )
+            return subprocess.CompletedProcess(command, 0, stdout="ok", stderr="")
+
+        removed = []
+        moved = []
+        monkeypatch.setattr(base.subprocess, "run", run)
+        monkeypatch.setattr(base.os, "replace",
+                            lambda source, target: moved.append((source, target)))
+        monkeypatch.setattr(base.shutil, "rmtree", lambda path: removed.append(path))
+        result = engines.build("omp", CONFIG).run("PROMPT", dry_run=False)
+        assert result.ok
+        assert len(calls) == 2
+        assert moved[0][0] == clients.parent
+        assert removed == [moved[0][1]]
+
+    def test_omp_does_not_remove_runtime_outside_home(self, monkeypatch, tmp_path):
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append(command)
+            return subprocess.CompletedProcess(
+                command, 1, stdout="",
+                stderr=f"EEXIST: file already exists, mkdir '{tmp_path / 'clients'}'",
+            )
+
+        monkeypatch.setattr(base.subprocess, "run", run)
+        monkeypatch.setattr(base.os, "replace",
+                            lambda source, target: pytest.fail(f"unexpected move: {source}"))
+        monkeypatch.setattr(base.shutil, "rmtree",
+                            lambda path: pytest.fail(f"unexpected delete: {path}"))
+        result = engines.build("omp", CONFIG).run("PROMPT", dry_run=False)
+        assert not result
+        assert len(calls) == 1
+
+    def test_omp_retries_locked_runtime_cleanup(self, monkeypatch):
+        clients = Path.home() / ".omp" / "run" / "daemons" / "deadbeef" / "clients"
+        moves = []
+        calls = []
+
+        def run(command, **kwargs):
+            calls.append(command)
+            return subprocess.CompletedProcess(
+                command, 1 if len(calls) == 1 else 0,
+                stdout="ok" if len(calls) == 2 else "",
+                stderr=(f"EEXIST: file already exists, mkdir '{clients}'"
+                        if len(calls) == 1 else ""),
+            )
+
+        def move(source, target):
+            moves.append((source, target))
+            if len(moves) == 1:
+                raise PermissionError("locked")
+
+        monkeypatch.setattr(base.subprocess, "run", run)
+        monkeypatch.setattr(base.os, "replace", move)
+        monkeypatch.setattr(base.shutil, "rmtree", lambda path: None)
+        monkeypatch.setattr(base.time, "sleep", lambda seconds: None)
+        assert engines.build("omp", CONFIG).run("PROMPT", dry_run=False).ok
+        assert len(moves) == 2
+
     def test_missing_binary_is_reported(self, monkeypatch):
         def boom(*args, **kwargs):
             raise FileNotFoundError
