@@ -31,6 +31,21 @@ def test_github_api_failure_is_error(monkeypatch):
     assert "tls failed" in check.detail
 
 
+def test_github_app_checks_configured_repo(monkeypatch, tmp_path):
+    cfg = Config(
+        daemon=DaemonConfig(state_dir=tmp_path),
+        github=GithubConfig(owner="Emirfs", repos=("ghd",), app_id=1,
+                            app_private_key=tmp_path / "app.pem",
+                            bot_login="gheimdall[bot]"),
+    )
+    paths = []
+    monkeypatch.setattr(doctor.gh, "available", lambda: True)
+    monkeypatch.setattr(doctor.gh, "api", lambda path: paths.append(path) or {})
+    check = doctor.check_github(cfg)
+    assert check == doctor.Check("github", doctor.OK, "API erisimi var: gheimdall[bot]")
+    assert paths == ["/repos/Emirfs/ghd"]
+
+
 def test_missing_engine_is_error(monkeypatch, tmp_path: Path):
     monkeypatch.setattr(doctor.shutil, "which", lambda binary: None)
     checks = doctor.check_engines(config(tmp_path))
