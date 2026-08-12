@@ -111,7 +111,8 @@ class TestDeriveIssueJobs:
 
 class TestDerivePullRequestJobs:
     def dirty_event(self, **kwargs):
-        extra = {"mergeable_state": "dirty", "head_branch": "feat/x", "base_branch": "main"}
+        extra = {"mergeable_state": "dirty", "head_branch": "feat/x", "base_branch": "main",
+                 "base_sha": "def5678"}
         extra.update(kwargs.pop("extra", {}))
         return event(is_pull_request=True, head_sha="abc1234", extra=extra, **kwargs)
 
@@ -120,12 +121,12 @@ class TestDerivePullRequestJobs:
         assert poll.JOB_CONFLICT_PROPOSAL in [job.job_type for job in jobs]
 
     def test_existing_proposal_is_not_duplicated(self):
-        body = publish.render_conflict_proposal("abc1234", "main", ["x.py"])
+        body = publish.render_conflict_proposal("abc1234", "def5678", "main", ["x.py"])
         jobs = poll.derive_jobs(self.dirty_event(comments=(comment(body),)), CONFIG)
         assert poll.JOB_CONFLICT_PROPOSAL not in [job.job_type for job in jobs]
 
     def test_owner_rocket_approves_resolution(self):
-        body = publish.render_conflict_proposal("abc1234", "main", ["x.py"])
+        body = publish.render_conflict_proposal("abc1234", "def5678", "main", ["x.py"])
         proposal = {**comment(body), "reactions_data": [{
             "content": "rocket", "created_at": "2026-08-07T12:00:00Z",
             "user": {"login": "Emirfs"},
@@ -135,12 +136,24 @@ class TestDerivePullRequestJobs:
         assert resolve.payload["head_sha"] == "abc1234"
 
     def test_other_users_rocket_does_not_approve(self):
-        body = publish.render_conflict_proposal("abc1234", "main", ["x.py"])
+        body = publish.render_conflict_proposal("abc1234", "def5678", "main", ["x.py"])
         proposal = {**comment(body), "reactions_data": [{
             "content": "rocket", "user": {"login": "someone"},
         }]}
         jobs = poll.derive_jobs(self.dirty_event(comments=(proposal,)), CONFIG)
         assert poll.JOB_RESOLVE_CONFLICT not in [job.job_type for job in jobs]
+
+    def test_other_rocket_does_not_change_owner_dedupe_stamp(self):
+        body = publish.render_conflict_proposal("abc1234", "def5678", "main", ["x.py"])
+        proposal = {**comment(body), "reactions_data": [
+            {"content": "rocket", "created_at": "2026-08-07T12:00:00Z",
+             "user": {"login": "Emirfs"}},
+            {"content": "rocket", "created_at": "2026-08-07T13:00:00Z",
+             "user": {"login": "someone"}},
+        ]}
+        jobs = poll.derive_jobs(self.dirty_event(comments=(proposal,)), CONFIG)
+        resolve = next(job for job in jobs if job.job_type == poll.JOB_RESOLVE_CONFLICT)
+        assert resolve.updated_at.endswith("2026-08-07T12:00:00Z")
 
     def test_label_approves_resolution(self):
         jobs = poll.derive_jobs(

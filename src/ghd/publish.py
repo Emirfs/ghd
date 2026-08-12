@@ -23,7 +23,9 @@ if TYPE_CHECKING:
 
 REVIEW_MARKER = "<!-- ghd:review -->"
 REVIEW_HEAD_RE = re.compile(r"<!-- ghd:review head=([0-9a-fA-F]{7,64}) -->")
-CONFLICT_MARKER_RE = re.compile(r"<!-- gheimdall:conflict head=([0-9a-fA-F]{7,64}) -->")
+CONFLICT_MARKER_RE = re.compile(
+    r"<!-- gheimdall:conflict head=([0-9a-fA-F]{7,64}) base=([0-9a-fA-F]{7,64}) -->"
+)
 
 
 @dataclass(frozen=True)
@@ -80,16 +82,16 @@ def parse_review(body: str) -> tuple[str, str] | None:
     return match.group(1), body[match.end():].strip()
 
 
-def parse_conflict_proposal(body: str) -> str | None:
+def parse_conflict_proposal(body: str) -> tuple[str, str] | None:
     match = CONFLICT_MARKER_RE.search(body or "")
-    return match.group(1) if match else None
+    return (match.group(1), match.group(2)) if match else None
 
 
-def render_conflict_proposal(head_sha: str, base_branch: str,
+def render_conflict_proposal(head_sha: str, base_sha: str, base_branch: str,
                              conflicted: list[str]) -> str:
     files = "\n".join(f"- `{path}`" for path in conflicted) or "- GitHub conflict paths"
     return (
-        f"<!-- gheimdall:conflict head={head_sha} -->\n"
+        f"<!-- gheimdall:conflict head={head_sha} base={base_sha} -->\n"
         "## Conflict resolution proposal\n\n"
         f"PR `{base_branch}` ile cakisiyor.\n\n"
         f"**Conflicted files**\n{files}\n\n"

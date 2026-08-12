@@ -360,6 +360,7 @@ def propose_conflict_resolution(job: Job, config: Config, *, dry_run: bool = Tru
         conflicted = _inspect_conflicted_files(job, config)
     body = publish.render_conflict_proposal(
         str(payload.get("head_sha") or job.updated_at),
+        str(payload.get("base_sha") or ""),
         str(payload.get("base_branch") or "base"),
         conflicted,
     )
@@ -377,10 +378,13 @@ def resolve_pull_request_conflict(job: Job, config: Config, *, dry_run: bool = T
         head_sha = str(head.get("sha") or "")
         head_branch = str(head.get("ref") or "")
         base_branch = str(base.get("ref") or "")
+        base_sha = str(base.get("sha") or "")
         if head_repo.get("full_name", "").lower() != job.repo.lower():
             raise RuntimeError("fork PR conflict cozumu reddedildi")
         if not head_sha or head_sha.lower() != str(payload.get("head_sha") or "").lower():
             raise RuntimeError("conflict onayi eski PR head'ine ait")
+        if not base_sha or base_sha.lower() != str(payload.get("base_sha") or "").lower():
+            raise RuntimeError("conflict onayi eski base head'ine ait; yeni onay gerekiyor")
         if not head_branch or not base_branch or head_branch == base_branch:
             raise RuntimeError("PR branch bilgisi gecersiz")
         if dry_run:
@@ -412,7 +416,13 @@ def resolve_pull_request_conflict(job: Job, config: Config, *, dry_run: bool = T
                 "sha": merge_sha, "branch": head_branch,
                 "message": f"merge: resolve conflict for PR #{job.number}",
             })
+            remote_head = tree.git("ls-remote", "origin", f"refs/heads/{head_branch}").split()
+            if not remote_head or remote_head[0].lower() != head_sha.lower():
+                raise RuntimeError("PR head push oncesi degisti; yeni onay gerekiyor")
             publish.push_existing_branch(tree, dry_run=False)
+            pushed_head = tree.git("ls-remote", "origin", f"refs/heads/{head_branch}").split()
+            if not pushed_head or pushed_head[0].lower() != merge_sha.lower():
+                raise RuntimeError("push sonrasi uzak head dogrulanamadi")
 
         if "agent:resolve-conflict" in [item.get("name", "") for item in
                                          (gh.api(f"/repos/{job.repo}/issues/{job.number}") or {}).get("labels", [])]:
@@ -453,6 +463,14 @@ def _inspect_conflicted_files(job: Job, config: Config) -> list[str]:
 def _run_project_tests(root: Path) -> None:
     if (root / "pyproject.toml").is_file():
         _run_process(["python", "-m", "pytest"], root)
+        return
+    if (root / "package.json").is_file():
+        _run_process(["npm", "test", "--", "--runInBand"], root)
+        return
+    if (root / "gradlew.bat").is_file():
+        _run_process([str(root / "gradlew.bat"), "test"], root)
+        return
+    raise RuntimeError("proje test komutu bilinmiyor; conflict cozumu push edilmedi")
 
 
 def _run_process(command: list[str], root: Path, *, check: bool = True,

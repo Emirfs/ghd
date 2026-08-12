@@ -131,8 +131,9 @@ def derive_jobs(event: Event, config: Config) -> list[Job]:
         author = comment.get("user", {}).get("login", "")
         body = comment.get("body", "") or ""
         parsed_review = publish.parse_review(body) if is_bot_actor(author, body, config) else None
-        proposal_head = publish.parse_conflict_proposal(body)
-        if event.is_pull_request and proposal_head == event.head_sha:
+        proposal_ref = publish.parse_conflict_proposal(body)
+        current_ref = (event.head_sha, str(event.extra.get("base_sha") or ""))
+        if event.is_pull_request and proposal_ref == current_ref:
             conflict_proposal = comment
             continue
         if event.is_pull_request and parsed_review is not None:
@@ -152,21 +153,20 @@ def derive_jobs(event: Event, config: Config) -> list[Job]:
 
     if event.is_pull_request:
         if event.extra.get("mergeable_state") == "dirty":
-            approved = LABEL_RESOLVE_CONFLICT in event.labels or any(
-                reaction.get("content") == "rocket"
-                and (reaction.get("user") or {}).get("login", "").lower()
-                == config.github.owner.lower()
-                for reaction in ((conflict_proposal or {}).get("reactions_data") or [])
-            )
+            owner_reactions = [reaction for reaction in
+                               ((conflict_proposal or {}).get("reactions_data") or [])
+                               if reaction.get("content") == "rocket"
+                               and (reaction.get("user") or {}).get("login", "").lower()
+                               == config.github.owner.lower()]
+            approved = LABEL_RESOLVE_CONFLICT in event.labels or bool(owner_reactions)
             if approved:
                 stamp = max(
-                    (reaction.get("created_at", "") for reaction in
-                     ((conflict_proposal or {}).get("reactions_data") or [])
-                     if reaction.get("content") == "rocket"),
+                    (reaction.get("created_at", "") for reaction in owner_reactions),
                     default=event.updated_at,
                 )
                 add(JOB_RESOLVE_CONFLICT, updated_at=f"{event.head_sha}:{stamp}",
                     head_sha=event.head_sha,
+                    base_sha=event.extra.get("base_sha", ""),
                     head_branch=event.extra.get("head_branch", ""),
                     base_branch=event.extra.get("base_branch", ""),
                     proposal_comment_id=(conflict_proposal or {}).get("id"),
@@ -174,6 +174,7 @@ def derive_jobs(event: Event, config: Config) -> list[Job]:
             elif conflict_proposal is None:
                 add(JOB_CONFLICT_PROPOSAL, updated_at=event.head_sha,
                     head_sha=event.head_sha,
+                    base_sha=event.extra.get("base_sha", ""),
                     head_branch=event.extra.get("head_branch", ""),
                     base_branch=event.extra.get("base_branch", ""))
         latest = latest_reviews.get(event.head_sha)
@@ -275,9 +276,11 @@ def _fetch_pr_state(event: Event) -> None:
             mergeable_state=(pr or {}).get("mergeable_state", ""),
             head_branch=((pr or {}).get("head") or {}).get("ref", ""),
             base_branch=((pr or {}).get("base") or {}).get("ref", ""),
+            base_sha=((pr or {}).get("base") or {}).get("sha", ""),
         )
         for comment in event.comments:
-            if publish.parse_conflict_proposal(comment.get("body", "")) == sha:
+            if publish.parse_conflict_proposal(comment.get("body", "")) == (
+                    sha, str(event.extra.get("base_sha") or "")):
                 reactions = gh.api(
                     f"/repos/{event.repo}/issues/comments/{comment.get('id')}/reactions",
                     paginate=True,
