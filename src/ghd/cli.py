@@ -7,7 +7,8 @@ import sys
 from pathlib import Path
 
 from . import (
-    __version__, config as config_mod, dispatch, docs, gate, gh, poll as poll_mod, queue, scaffold,
+    __version__, audit, config as config_mod, dispatch, docs, gate, gh, poll as poll_mod, queue,
+    scaffold,
 )
 from . import daemon as daemon_mod
 
@@ -189,6 +190,28 @@ def cmd_labels(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_audit(args: argparse.Namespace) -> int:
+    cfg = _load_config(args)
+    entries = audit.read(path=cfg.daemon.audit_path, limit=args.limit,
+                         repo=args.repo, action=args.action)
+    print(audit.format_entries(entries) or "audit kaydi yok")
+    return 0
+
+
+def cmd_undo(args: argparse.Namespace) -> int:
+    cfg = _load_config(args)
+    try:
+        result = audit.undo(args.id, path=cfg.daemon.audit_path,
+                            state_dir=cfg.daemon.state_dir, dry_run=not args.apply)
+    except audit.AuditError as exc:
+        print(f"undo: hata: {exc}")
+        return 1
+    print(result)
+    if not args.apply:
+        print("\n(dry-run — geri almayi uygulamak icin --apply)")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ghd", description="Otonom GitHub ajan daemon'i")
     parser.add_argument("--version", action="version", version=f"ghd {__version__}")
@@ -252,6 +275,18 @@ def main(argv: list[str] | None = None) -> int:
     p_labels.add_argument("--apply", dest="dry_run", action="store_false", default=True,
                           help="gercekten olustur (varsayilan dry-run)")
     p_labels.set_defaults(func=cmd_labels)
+
+    p_audit = sub.add_parser("audit", help="ajan eylem kayitlarini listele")
+    p_audit.add_argument("--limit", type=int, default=20, help="son kayit sayisi")
+    p_audit.add_argument("--repo", help="repo filtresi")
+    p_audit.add_argument("--action", help="eylem filtresi")
+    p_audit.set_defaults(func=cmd_audit)
+
+    p_undo = sub.add_parser("undo", help="audit eylemini ileri dogru geri al")
+    p_undo.add_argument("id", help="audit kayit kimligi")
+    p_undo.add_argument("--apply", action="store_true",
+                        help="geri almayi uygula (varsayilan dry-run)")
+    p_undo.set_defaults(func=cmd_undo)
 
     args = parser.parse_args(argv)
     return args.func(args)
