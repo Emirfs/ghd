@@ -13,7 +13,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from . import gh, guard
+from . import engines, gh, guard
+from .config import Config
 
 DEFAULT_PATH = Path.home() / ".ghd" / "audit.jsonl"
 UNDO_ROOT = Path.home() / ".ghd" / "undo"
@@ -101,7 +102,7 @@ def find(entry_id: str, *, path: Path | None = None) -> Entry:
 
 
 def undo(entry_id: str, *, path: Path | None = None, state_dir: Path | None = None,
-         dry_run: bool = True) -> str:
+         config: Config | None = None, dry_run: bool = True) -> str:
     resolved_path = _path(path)
     target = find(entry_id, path=resolved_path)
     if target.action in IRREVERSIBLE:
@@ -112,7 +113,7 @@ def undo(entry_id: str, *, path: Path | None = None, state_dir: Path | None = No
     if dry_run:
         return f"[dry-run] {plan}"
 
-    detail = _apply_undo(target, Path(state_dir or resolved_path.parent))
+    detail = _apply_undo(target, Path(state_dir or resolved_path.parent), config)
     reverted = append("revert", target.repo, target.number,
                       {"target_id": target.id, **detail}, path=resolved_path)
     return f"{plan}; audit={reverted.id}"
@@ -148,7 +149,7 @@ def _undo_plan(entry: Entry) -> str:
     return f"etiketler geri yuklenecek: {entry.detail.get('previous', [])}"
 
 
-def _apply_undo(entry: Entry, state_dir: Path) -> dict[str, Any]:
+def _apply_undo(entry: Entry, state_dir: Path, config: Config | None) -> dict[str, Any]:
     if entry.action == "pr_create":
         pr = int(entry.detail.get("pr") or entry.number or 0)
         gh.run(["pr", "close", str(pr), "--repo", entry.repo,
@@ -168,10 +169,10 @@ def _apply_undo(entry: Entry, state_dir: Path) -> dict[str, Any]:
             args += ["-f", f"labels[]={label}"]
         gh.run(args)
         return {"labels": labels}
-    return _revert_commit(entry, state_dir)
+    return _revert_commit(entry, state_dir, config)
 
 
-def _revert_commit(entry: Entry, state_dir: Path) -> dict[str, Any]:
+def _revert_commit(entry: Entry, state_dir: Path, config: Config | None) -> dict[str, Any]:
     sha = str(entry.detail.get("sha") or "")
     if not re.fullmatch(r"[0-9a-fA-F]{7,64}", sha):
         raise AuditError("commit SHA audit kaydinda yok veya gecersiz")
@@ -181,24 +182,70 @@ def _revert_commit(entry: Entry, state_dir: Path) -> dict[str, Any]:
         shutil.rmtree(root)
     root.parent.mkdir(parents=True, exist_ok=True)
     gh.run(["repo", "clone", entry.repo, str(root)], timeout=600)
-    commands = [
-        ["git", "switch", "-c", branch],
-        ["git", "revert", "--no-edit", sha],
-        ["git", "push", "-u", "origin", branch],
-    ]
-    for command in commands:
-        verdict = guard.check_command(command)
-        if not verdict:
-            raise AuditError(f"undo guard reddetti: {verdict.reason}")
-        _run_git(command, root)
+    _run_guarded_git(["git", "switch", "-c", branch], root)
+    revert = _run_git(["git", "revert", "--no-commit", sha], root, check=False)
+    conflicted = _git_output(["git", "diff", "--name-only", "--diff-filter=U"], root).splitlines()
+    if revert.returncode != 0:
+        if not conflicted:
+            raise AuditError(f"git revert basarisiz: {revert.stderr.strip()[:300]}")
+        _resolve_conflicts(entry, root, conflicted, config)
+    _run_guarded_git(["git", "commit", "-m", f"revert: undo {entry.id}"], root)
+    _run_guarded_git(["git", "push", "-u", "origin", branch], root)
     title = f"revert: undo {entry.id}"
     url = gh.run(["pr", "create", "--draft", "--repo", entry.repo, "--head", branch,
                   "--title", title, "--body", f"Reverts `{sha}`.\n\nAudit: `{entry.id}`"]).strip()
     return {"sha": sha, "branch": branch, "pr_url": url}
 
 
-def _run_git(command: list[str], cwd: Path) -> None:
+def _resolve_conflicts(entry: Entry, root: Path, conflicted: list[str],
+                       config: Config | None) -> None:
+    if config is None:
+        raise AuditError(f"revert conflict: {', '.join(conflicted)}; cozum motoru yok")
+    try:
+        engine = engines.for_job("implement", config)
+    except engines.EngineError as exc:
+        raise AuditError(f"revert conflict cozum motoru bulunamadi: {exc}") from exc
+    conflict_diff = _git_output(["git", "diff", "--", *conflicted], root)
+    prompt = (
+        "Resolve this git revert conflict. Edit only the listed conflicted files. "
+        "Preserve current intended behavior while removing the target commit's changes. "
+        "Do not run git commands, commit, push, or modify unrelated files.\n\n"
+        f"Target commit: {entry.detail.get('sha')}\n"
+        f"Conflicted files: {', '.join(conflicted)}\n\n{conflict_diff}"
+    )
+    result = engine.run(prompt, timeout_minutes=config.daemon.job_timeout_minutes,
+                        cwd=root, dry_run=False)
+    if not result:
+        raise AuditError(f"revert conflict cozulemedi: {result.reason}")
+    changed = _git_output(["git", "status", "--porcelain"], root).splitlines()
+    paths = {line[3:].strip() for line in changed if len(line) > 3}
+    if paths - set(conflicted):
+        raise AuditError(f"conflict motoru kapsam disi dosya degistirdi: {', '.join(sorted(paths - set(conflicted)))}")
+    for path in conflicted:
+        _run_guarded_git(["git", "add", "--", path], root)
+    unresolved = _git_output(["git", "ls-files", "-u"], root)
+    diff = _git_output(["git", "diff", "--cached"], root)
+    if unresolved:
+        raise AuditError("conflict motoru tum cakismalari cozmedi")
+    verdict = guard.check_diff(diff)
+    if not verdict:
+        raise AuditError(f"conflict diff guard reddetti: {verdict.reason}: {verdict.detail}")
+
+
+def _run_guarded_git(command: list[str], cwd: Path) -> None:
+    verdict = guard.check_command(command)
+    if not verdict:
+        raise AuditError(f"undo guard reddetti: {verdict.reason}")
+    _run_git(command, cwd)
+
+
+def _git_output(command: list[str], cwd: Path) -> str:
+    return _run_git(command, cwd).stdout.strip()
+
+
+def _run_git(command: list[str], cwd: Path, *, check: bool = True) -> subprocess.CompletedProcess[str]:
     result = subprocess.run(command, cwd=str(cwd), capture_output=True, text=True,
                             encoding="utf-8", errors="replace")
-    if result.returncode != 0:
+    if check and result.returncode != 0:
         raise AuditError(f"{' '.join(command)} basarisiz: {result.stderr.strip()[:300]}")
+    return result

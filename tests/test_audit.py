@@ -6,6 +6,8 @@ import subprocess
 import pytest
 
 from ghd import audit
+from ghd.config import Config, DaemonConfig
+from ghd.engines.base import EngineResult
 
 
 def add(path, action="comment_create", **detail):
@@ -136,7 +138,56 @@ def test_commit_undo_uses_revert_and_never_reset(tmp_path, monkeypatch):
     monkeypatch.setattr(audit.subprocess, "run", run)
     audit.undo(entry.id, path=path, state_dir=tmp_path, dry_run=False)
     text = " ".join(part for command in git_calls for part in command)
-    assert "git revert --no-edit abcdef1234567" in text
+    assert "git revert --no-commit abcdef1234567" in text
+    assert "git commit -m revert: undo" in text
     assert "reset" not in text
     assert "force" not in text
     assert any(call[:2] == ["pr", "create"] for call in gh_calls)
+
+
+def test_conflict_is_resolved_by_implement_engine(tmp_path, monkeypatch):
+    entry = audit.Entry("id", "ts", "commit", "Emirfs/ghd", None,
+                        {"sha": "abcdef1234567"})
+    seen = {}
+
+    class Engine:
+        def run(self, prompt, **kwargs):
+            seen.update(prompt=prompt, **kwargs)
+            return EngineResult("codex")
+
+    outputs = {
+        ("diff", "--", "x.py"): "conflict diff",
+        ("status", "--porcelain"): "UU x.py",
+        ("ls-files", "-u"): "",
+        ("diff", "--cached"): "diff --git a/x.py b/x.py\n+fixed",
+    }
+    git_calls = []
+    monkeypatch.setattr(audit.engines, "for_job", lambda kind, cfg: Engine())
+    monkeypatch.setattr(audit, "_git_output",
+                        lambda command, root: outputs[tuple(command[1:])])
+    monkeypatch.setattr(audit, "_run_guarded_git",
+                        lambda command, root: git_calls.append(command))
+    monkeypatch.setattr(audit.guard, "check_diff", lambda diff: type("V", (), {
+        "__bool__": lambda self: True, "reason": "", "detail": ""})())
+    cfg = Config(daemon=DaemonConfig(job_timeout_minutes=9))
+    audit._resolve_conflicts(entry, tmp_path, ["x.py"], cfg)
+    assert seen["cwd"] == tmp_path
+    assert seen["timeout_minutes"] == 9
+    assert "x.py" in seen["prompt"]
+    assert ["git", "add", "--", "x.py"] in git_calls
+
+
+def test_conflict_engine_cannot_change_unrelated_files(tmp_path, monkeypatch):
+    entry = audit.Entry("id", "ts", "commit", "Emirfs/ghd", None,
+                        {"sha": "abcdef1234567"})
+
+    class Engine:
+        def run(self, prompt, **kwargs):
+            return EngineResult("codex")
+
+    monkeypatch.setattr(audit.engines, "for_job", lambda kind, cfg: Engine())
+    monkeypatch.setattr(audit, "_git_output", lambda command, root: (
+        "conflict" if command[1] == "diff" else "UU x.py\n M unrelated.py"
+    ))
+    with pytest.raises(audit.AuditError, match="kapsam disi"):
+        audit._resolve_conflicts(entry, tmp_path, ["x.py"], Config())

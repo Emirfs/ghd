@@ -204,7 +204,8 @@ def cmd_undo(args: argparse.Namespace) -> int:
     cfg = _load_config(args)
     try:
         result = audit.undo(args.id, path=cfg.daemon.audit_path,
-                            state_dir=cfg.daemon.state_dir, dry_run=not args.apply)
+                            state_dir=cfg.daemon.state_dir, config=cfg,
+                            dry_run=not args.apply)
     except audit.AuditError as exc:
         print(f"undo: hata: {exc}")
         return 1
