@@ -7,7 +7,8 @@ import sys
 from pathlib import Path
 
 from . import (
-    __version__, config as config_mod, dispatch, docs, gate, gh, poll as poll_mod, queue, scaffold,
+    __version__, config as config_mod, dispatch, docs, doctor, gate, gh, poll as poll_mod, queue,
+    scaffold,
 )
 from . import daemon as daemon_mod
 
@@ -119,6 +120,12 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_doctor(args: argparse.Namespace) -> int:
+    checks = doctor.run(_load_config(args))
+    print(doctor.render(checks))
+    return 0 if doctor.healthy(checks) else 1
+
+
 def cmd_review(args: argparse.Namespace) -> int:
     cfg = _load_config(args)
     repo = cfg.github.full_name(args.repo)
@@ -214,6 +221,9 @@ def main(argv: list[str] | None = None) -> int:
     p_status = sub.add_parser("status", help="daemon durumu, motorlar, kuyruk")
     p_status.add_argument("--limit", type=int, default=20, help="listelenecek is sayisi")
     p_status.set_defaults(func=cmd_status)
+
+    p_doctor = sub.add_parser("doctor", help="daemon sagligini salt-okunur denetle")
+    p_doctor.set_defaults(func=cmd_doctor)
 
     p_review = sub.add_parser("review", help="PR'i motora inceletir, yapiskan yorum yazar")
     p_review.add_argument("repo", help="repo adi")
