@@ -27,7 +27,7 @@ class Check:
 
 
 def run(config: Config) -> list[Check]:
-    checks = [check_config(config), check_github(), *check_engines(config),
+    checks = [check_config(config), check_github(config), *check_engines(config),
               check_state(config), check_queue(config)]
     checks.append(check_task() if sys.platform == "win32" else
                   Check("scheduled task", WARN, "yalnizca Windows'ta kontrol edilir"))
@@ -52,14 +52,22 @@ def check_config(config: Config) -> Check:
     return Check("config", OK, f"{config.source}: {len(config.github.repos)} repo")
 
 
-def check_github() -> Check:
+def check_github(config: Config | None = None) -> Check:
     if not gh.available():
         return Check("github", ERROR, "gh CLI bulunamadi")
     try:
-        user = gh.api("/user") or {}
+        github = (config or Config()).github
+        if github.app_id is not None:
+            if not github.repos:
+                return Check("github", ERROR, "GitHub App icin test reposu yok")
+            repo = github.full_name(github.repos[0])
+            gh.api(f"/repos/{repo}")
+            login = github.bot_login
+        else:
+            user = gh.api("/user") or {}
+            login = user.get("login") or "kimligi belirsiz"
     except (gh.GhError, gh.GhNotFound) as exc:
         return Check("github", ERROR, str(exc))
-    login = user.get("login") or "kimligi belirsiz"
     return Check("github", OK, f"API erisimi var: {login}")
 
 
