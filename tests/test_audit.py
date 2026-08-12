@@ -171,7 +171,7 @@ def test_conflict_is_resolved_by_implement_engine(tmp_path, monkeypatch):
     monkeypatch.setattr(audit.guard, "check_diff", lambda diff: type("V", (), {
         "__bool__": lambda self: True, "reason": "", "detail": ""})())
     cfg = Config(daemon=DaemonConfig(job_timeout_minutes=9))
-    audit._resolve_conflicts(entry, tmp_path, ["x.py"], cfg)
+    audit.resolve_conflicts(entry, tmp_path, ["x.py"], cfg)
     assert seen["cwd"] == tmp_path
     assert seen["timeout_minutes"] == 9
     assert "<<<<<<< HEAD" in seen["prompt"]
@@ -192,7 +192,7 @@ def test_conflict_engine_cannot_change_unrelated_files(tmp_path, monkeypatch):
     (tmp_path / "x.py").write_text("conflict")
     monkeypatch.setattr(audit.engines, "for_job", lambda kind, cfg: Engine())
     with pytest.raises(audit.AuditError, match="kapsam disi"):
-        audit._resolve_conflicts(entry, tmp_path, ["x.py"], Config())
+        audit.resolve_conflicts(entry, tmp_path, ["x.py"], Config())
 
 
 def test_conflict_markers_are_rejected(tmp_path, monkeypatch):
@@ -207,7 +207,7 @@ def test_conflict_markers_are_rejected(tmp_path, monkeypatch):
     (tmp_path / "x.py").write_text("conflict")
     monkeypatch.setattr(audit.engines, "for_job", lambda kind, cfg: Engine())
     with pytest.raises(audit.AuditError, match="marker"):
-        audit._resolve_conflicts(entry, tmp_path, ["x.py"], Config())
+        audit.resolve_conflicts(entry, tmp_path, ["x.py"], Config())
 
 
 def test_conflict_engine_must_be_read_only(tmp_path, monkeypatch):
@@ -215,7 +215,7 @@ def test_conflict_engine_must_be_read_only(tmp_path, monkeypatch):
     engine = type("Engine", (), {"extra_args": ("exec",)})()
     monkeypatch.setattr(audit.engines, "for_job", lambda kind, cfg: engine)
     with pytest.raises(audit.AuditError, match="read-only"):
-        audit._resolve_conflicts(entry, tmp_path, ["x.py"], Config())
+        audit.resolve_conflicts(entry, tmp_path, ["x.py"], Config())
 
 
 def test_conflict_symlink_outside_worktree_is_not_read(tmp_path, monkeypatch):
@@ -230,4 +230,4 @@ def test_conflict_symlink_outside_worktree_is_not_read(tmp_path, monkeypatch):
     engine = type("Engine", (), {"extra_args": ("--no-tools",)})()
     monkeypatch.setattr(audit.engines, "for_job", lambda kind, cfg: engine)
     with pytest.raises(audit.AuditError, match="okuma reddedildi"):
-        audit._resolve_conflicts(entry, tmp_path, ["x.py"], Config())
+        audit.resolve_conflicts(entry, tmp_path, ["x.py"], Config())

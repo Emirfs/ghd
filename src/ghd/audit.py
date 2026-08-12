@@ -193,7 +193,7 @@ def _revert_commit(entry: Entry, state_dir: Path, config: Config | None) -> dict
     if revert.returncode != 0:
         if not conflicted:
             raise AuditError(f"git revert basarisiz: {revert.stderr.strip()[:300]}")
-        _resolve_conflicts(entry, root, conflicted, config)
+        resolve_conflicts(entry, root, conflicted, config)
     _run_guarded_git(["git", "commit", "-m", f"revert: undo {entry.id}"], root)
     _run_guarded_git(["git", "push", "-u", "origin", branch], root)
     title = f"revert: undo {entry.id}"
@@ -202,8 +202,8 @@ def _revert_commit(entry: Entry, state_dir: Path, config: Config | None) -> dict
     return {"sha": sha, "branch": branch, "pr_url": url}
 
 
-def _resolve_conflicts(entry: Entry, root: Path, conflicted: list[str],
-                       config: Config | None) -> None:
+def resolve_conflicts(entry: Entry, root: Path, conflicted: list[str],
+                      config: Config | None) -> None:
     if config is None:
         raise AuditError(f"revert conflict: {', '.join(conflicted)}; cozum motoru yok")
     try:

@@ -9,10 +9,12 @@ buradan okunur.
 from __future__ import annotations
 
 import time
+import subprocess
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import docs, engines, gh, guard, publish, worktree
+from . import audit, docs, engines, gh, guard, publish, worktree
 from .config import Config
 from .queue import Job
 
@@ -351,6 +353,122 @@ def revise_pull_request(job: Job, config: Config, *, dry_run: bool = True) -> Ou
         return Outcome("revise", False, str(exc))
 
 
+def propose_conflict_resolution(job: Job, config: Config, *, dry_run: bool = True) -> Outcome:
+    payload = job.payload or {}
+    conflicted = list(payload.get("conflicted") or [])
+    if not dry_run and not conflicted:
+        conflicted = _inspect_conflicted_files(job, config)
+    body = publish.render_conflict_proposal(
+        str(payload.get("head_sha") or job.updated_at),
+        str(payload.get("base_branch") or "base"),
+        conflicted,
+    )
+    result = publish.add_comment(job.repo, job.number, body, dry_run=dry_run)
+    return Outcome("conflict_proposal", True, str(result))
+
+
+def resolve_pull_request_conflict(job: Job, config: Config, *, dry_run: bool = True) -> Outcome:
+    try:
+        pull = gh.api(f"/repos/{job.repo}/pulls/{job.number}") or {}
+        head = pull.get("head") or {}
+        base = pull.get("base") or {}
+        head_repo = head.get("repo") or {}
+        payload = job.payload or {}
+        head_sha = str(head.get("sha") or "")
+        head_branch = str(head.get("ref") or "")
+        base_branch = str(base.get("ref") or "")
+        if head_repo.get("full_name", "").lower() != job.repo.lower():
+            raise RuntimeError("fork PR conflict cozumu reddedildi")
+        if not head_sha or head_sha.lower() != str(payload.get("head_sha") or "").lower():
+            raise RuntimeError("conflict onayi eski PR head'ine ait")
+        if not head_branch or not base_branch or head_branch == base_branch:
+            raise RuntimeError("PR branch bilgisi gecersiz")
+        if dry_run:
+            return Outcome("resolve_conflict", True,
+                           f"[dry-run] {base_branch} -> {head_branch} merge conflict cozulecekti")
+
+        with worktree.revision_session(config.daemon.state_dir, job.repo, job.number,
+                                       head_branch, head_sha) as tree:
+            tree.git("fetch", "origin", base_branch)
+            merge = _run_process(
+                ["git", "merge", "--no-commit", "--no-ff", "FETCH_HEAD"], tree.path,
+                check=False, approved_merge=True,
+            )
+            conflicted = tree.git("diff", "--name-only", "--diff-filter=U").splitlines()
+            if merge.returncode != 0:
+                if not conflicted:
+                    raise RuntimeError(f"git merge basarisiz: {merge.stderr.strip()[:300]}")
+                entry = audit.Entry("conflict", "", "merge", job.repo, job.number,
+                                    {"sha": head_sha, "branch": head_branch})
+                audit.resolve_conflicts(entry, tree.path, conflicted, config)
+            staged = tree.git("diff", "--cached", "--binary")
+            verdict = guard.check_diff(staged)
+            if not verdict:
+                raise RuntimeError(f"merge diff guard reddetti: {verdict.reason}: {verdict.detail}")
+            _run_project_tests(tree.path)
+            tree.git("commit", "-m", f"merge: resolve conflict for PR #{job.number}")
+            merge_sha = tree.git("rev-parse", "HEAD").strip()
+            audit.append("commit", job.repo, job.number, {
+                "sha": merge_sha, "branch": head_branch,
+                "message": f"merge: resolve conflict for PR #{job.number}",
+            })
+            publish.push_existing_branch(tree, dry_run=False)
+
+        if "agent:resolve-conflict" in [item.get("name", "") for item in
+                                         (gh.api(f"/repos/{job.repo}/issues/{job.number}") or {}).get("labels", [])]:
+            gh.run(["api", "-X", "DELETE",
+                    f"/repos/{job.repo}/issues/{job.number}/labels/agent:resolve-conflict"])
+        publish.add_comment(
+            job.repo, job.number,
+            f"{config.github.bot_marker} conflict resolved\n\nMerged `{base_branch}` into "
+            f"`{head_branch}` after guarded conflict resolution and tests.",
+            dry_run=False,
+        )
+        return Outcome("resolve_conflict", True, f"{base_branch} -> {head_branch} push edildi")
+    except (engines.EngineError, gh.GhError, gh.GhNotFound, worktree.WorktreeError,
+            OSError, RuntimeError, ValueError) as exc:
+        return Outcome("resolve_conflict", False, str(exc))
+
+
+def _inspect_conflicted_files(job: Job, config: Config) -> list[str]:
+    payload = job.payload or {}
+    head_sha = str(payload.get("head_sha") or "")
+    head_branch = str(payload.get("head_branch") or "")
+    base_branch = str(payload.get("base_branch") or "")
+    with worktree.revision_session(config.daemon.state_dir, job.repo, job.number,
+                                   head_branch, head_sha) as tree:
+        tree.git("fetch", "origin", base_branch)
+        result = _run_process(
+            ["git", "merge-tree", "--write-tree", "HEAD", "FETCH_HEAD"],
+            tree.path, check=False,
+        )
+    paths = []
+    for line in (result.stdout or "").splitlines():
+        match = re.match(r"^\d{6} [0-9a-f]{40,64} [123]\t(.+)$", line)
+        if match and match.group(1) not in paths:
+            paths.append(match.group(1))
+    return paths
+
+
+def _run_project_tests(root: Path) -> None:
+    if (root / "pyproject.toml").is_file():
+        _run_process(["python", "-m", "pytest"], root)
+
+
+def _run_process(command: list[str], root: Path, *, check: bool = True,
+                 approved_merge: bool = False) -> subprocess.CompletedProcess[str]:
+    merge_command = ["git", "merge", "--no-commit", "--no-ff", "FETCH_HEAD"]
+    if not (approved_merge and command == merge_command):
+        verdict = guard.check_command(command)
+        if not verdict:
+            raise RuntimeError(f"komut guard reddetti: {verdict.reason}")
+    result = subprocess.run(command, cwd=str(root), capture_output=True, text=True,
+                            encoding="utf-8", errors="replace")
+    if check and result.returncode != 0:
+        raise RuntimeError(f"{' '.join(command)} basarisiz: {(result.stderr or result.stdout)[-1000:]}")
+    return result
+
+
 def find_rules(config: Config | None = None) -> Path | None:
     """Kural dosyasını arar: config → repo kökü → paket yanı."""
     candidates = []
@@ -429,11 +547,21 @@ def _handle_docs_sync(job: Job, config: Config, *, dry_run: bool) -> Outcome:
     return Outcome("docs_sync", result.ok, result.detail, result.output, result.prompt)
 
 
+def _handle_conflict_proposal(job: Job, config: Config, *, dry_run: bool) -> Outcome:
+    return propose_conflict_resolution(job, config, dry_run=dry_run)
+
+
+def _handle_resolve_conflict(job: Job, config: Config, *, dry_run: bool) -> Outcome:
+    return resolve_pull_request_conflict(job, config, dry_run=dry_run)
+
+
 HANDLERS = {
     "review": _handle_review,
     "implement": _handle_implement,
     "revise": _handle_revise,
     "docs_sync": _handle_docs_sync,
+    "conflict_proposal": _handle_conflict_proposal,
+    "resolve_conflict": _handle_resolve_conflict,
 }
 
 

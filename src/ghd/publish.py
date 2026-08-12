@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 
 REVIEW_MARKER = "<!-- ghd:review -->"
 REVIEW_HEAD_RE = re.compile(r"<!-- ghd:review head=([0-9a-fA-F]{7,64}) -->")
+CONFLICT_MARKER_RE = re.compile(r"<!-- gheimdall:conflict head=([0-9a-fA-F]{7,64}) -->")
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,29 @@ def parse_review(body: str) -> tuple[str, str] | None:
     if match is None:
         return None
     return match.group(1), body[match.end():].strip()
+
+
+def parse_conflict_proposal(body: str) -> str | None:
+    match = CONFLICT_MARKER_RE.search(body or "")
+    return match.group(1) if match else None
+
+
+def render_conflict_proposal(head_sha: str, base_branch: str,
+                             conflicted: list[str]) -> str:
+    files = "\n".join(f"- `{path}`" for path in conflicted) or "- GitHub conflict paths"
+    return (
+        f"<!-- gheimdall:conflict head={head_sha} -->\n"
+        "## Conflict resolution proposal\n\n"
+        f"PR `{base_branch}` ile cakisiyor.\n\n"
+        f"**Conflicted files**\n{files}\n\n"
+        "**Plan**\n"
+        f"- `{base_branch}` degisikliklerini PR branchine normal merge commit ile al\n"
+        "- yalniz conflicted dosyalari read-only motor onerisiyle coz\n"
+        "- conflict marker, symlink, diff guard ve test kontrolu yap\n"
+        "- force-push, rebase, ours/theirs kullanma\n\n"
+        "Bu yoruma 🚀 reaksiyonu ver veya `agent:resolve-conflict` etiketi ekle: "
+        "GHeimdall cozumu uygulasin.\n\n👀 yalniz izleme, 👎 iptal."
+    )
 
 
 def render_review(findings: str, config: Config, *, engine: str = "",
