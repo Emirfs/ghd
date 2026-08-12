@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from ghd import config as config_mod
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "config.example.toml"
@@ -32,6 +34,13 @@ class TestLoad:
         assert cfg.github.app_id == 4567904
         assert cfg.github.app_private_key == tmp_path / "gheimdall.pem"
         assert cfg.github.bot_login == "gheimdall[bot]"
+
+    def test_github_app_requires_bot_login(self, tmp_path):
+        with pytest.raises(ValueError, match="bot_login"):
+            config_mod._from_dict({"github": {
+                "app_id": 4567904,
+                "app_private_key": str(tmp_path / "gheimdall.pem"),
+            }})
 
     def test_engine_subtables_are_not_job_types(self):
         cfg = config_mod.load(EXAMPLE)

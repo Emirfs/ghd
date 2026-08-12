@@ -123,14 +123,18 @@ def _from_dict(raw: dict[str, Any], source: Path | None = None) -> Config:
         job_timeout_minutes=int(daemon_raw.get("job_timeout_minutes", 20)),
         state_dir=state_dir,
     )
+    app_id = int(github_raw["app_id"]) if github_raw.get("app_id") else None
+    bot_login = github_raw.get("bot_login", "")
+    if app_id is not None and not bot_login:
+        raise ValueError("github.bot_login GitHub App kimligi icin zorunlu")
     github = GithubConfig(
         owner=github_raw.get("owner", "Emirfs"),
         bot_marker=github_raw.get("bot_marker", "<!-- gheimdall -->"),
         repos=tuple(github_raw.get("repos", ())),
-        app_id=int(github_raw["app_id"]) if github_raw.get("app_id") else None,
+        app_id=app_id,
         app_private_key=(Path(github_raw["app_private_key"]).expanduser()
                          if github_raw.get("app_private_key") else None),
-        bot_login=github_raw.get("bot_login", ""),
+        bot_login=bot_login,
     )
     gate = GateConfig(
         status_context=gate_raw.get("status_context", "ghd/safe-to-merge"),
