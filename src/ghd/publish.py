@@ -9,12 +9,13 @@ Yazan her fonksiyon `dry_run` ile kapatılabilir ve varsayılan kapalıdır.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import gh, guard
+from . import audit, gh, guard
 from .config import Config
 
 if TYPE_CHECKING:
@@ -22,6 +23,9 @@ if TYPE_CHECKING:
 
 REVIEW_MARKER = "<!-- ghd:review -->"
 REVIEW_HEAD_RE = re.compile(r"<!-- ghd:review head=([0-9a-fA-F]{7,64}) -->")
+CONFLICT_MARKER_RE = re.compile(
+    r"<!-- gheimdall:conflict head=([0-9a-fA-F]{7,64}) base=([0-9a-fA-F]{7,64}) -->"
+)
 
 
 @dataclass(frozen=True)
@@ -54,12 +58,15 @@ def upsert_sticky(repo: str, number: int, marker: str, body: str, *,
 
     comment_id = find_sticky(repo, number, marker)
     if comment_id is None:
-        gh.run(["api", "-X", "POST", f"/repos/{repo}/issues/{number}/comments",
-                "-f", f"body={body}"])
-        return CommentResult("created", detail=f"{repo}#{number}")
+        output = gh.run(["api", "-X", "POST", f"/repos/{repo}/issues/{number}/comments",
+                         "-f", f"body={body}"])
+        created_id = _response_id(output)
+        audit.append("comment_create", repo, number, {"comment_id": created_id})
+        return CommentResult("created", created_id, f"{repo}#{number}")
 
     gh.run(["api", "-X", "PATCH", f"/repos/{repo}/issues/comments/{comment_id}",
             "-f", f"body={body}"])
+    audit.append("comment_update", repo, number, {"comment_id": comment_id})
     return CommentResult("updated", comment_id, f"{repo}#{number}")
 
 
@@ -73,6 +80,29 @@ def parse_review(body: str) -> tuple[str, str] | None:
     if match is None:
         return None
     return match.group(1), body[match.end():].strip()
+
+
+def parse_conflict_proposal(body: str) -> tuple[str, str] | None:
+    match = CONFLICT_MARKER_RE.search(body or "")
+    return (match.group(1), match.group(2)) if match else None
+
+
+def render_conflict_proposal(head_sha: str, base_sha: str, base_branch: str,
+                             conflicted: list[str]) -> str:
+    files = "\n".join(f"- `{path}`" for path in conflicted) or "- GitHub conflict paths"
+    return (
+        f"<!-- gheimdall:conflict head={head_sha} base={base_sha} -->\n"
+        "## Conflict resolution proposal\n\n"
+        f"PR `{base_branch}` ile cakisiyor.\n\n"
+        f"**Conflicted files**\n{files}\n\n"
+        "**Plan**\n"
+        f"- `{base_branch}` degisikliklerini PR branchine normal merge commit ile al\n"
+        "- yalniz conflicted dosyalari read-only motor onerisiyle coz\n"
+        "- conflict marker, symlink, diff guard ve test kontrolu yap\n"
+        "- force-push, rebase, ours/theirs kullanma\n\n"
+        "Bu yoruma 🚀 reaksiyonu ver veya `agent:resolve-conflict` etiketi ekle: "
+        "GHeimdall cozumu uygulasin.\n\n👀 yalniz izleme, 👎 iptal."
+    )
 
 
 def render_review(findings: str, config: Config, *, engine: str = "",
@@ -93,9 +123,11 @@ def add_comment(repo: str, number: int, body: str, *, dry_run: bool = True) -> C
     """Yeni yorum açar. Mevcut yorumlara dokunmaz."""
     if dry_run:
         return CommentResult("dry-run", detail=f"{repo}#{number} yeni yorum ({len(body)} karakter)")
-    gh.run(["api", "-X", "POST", f"/repos/{repo}/issues/{number}/comments",
-            "-f", f"body={body}"])
-    return CommentResult("created", detail=f"{repo}#{number}")
+    output = gh.run(["api", "-X", "POST", f"/repos/{repo}/issues/{number}/comments",
+                     "-f", f"body={body}"])
+    comment_id = _response_id(output)
+    audit.append("comment_create", repo, number, {"comment_id": comment_id})
+    return CommentResult("created", comment_id, f"{repo}#{number}")
 
 
 def publish_review(repo: str, number: int, findings: str, config: Config, *,
@@ -132,10 +164,13 @@ def set_labels(repo: str, number: int, labels: list[str], *,
     """Etiket kümesini olduğu gibi yazar."""
     if dry_run:
         return f"[dry-run] {repo}#{number} etiketler: {', '.join(labels) or '-'}"
+    issue = gh.api(f"/repos/{repo}/issues/{number}") or {}
+    previous = [item.get("name", "") for item in issue.get("labels", [])]
     args = ["api", "-X", "PUT", f"/repos/{repo}/issues/{number}/labels"]
     for label in labels:
         args += ["-f", f"labels[]={label}"]
     gh.run(args)
+    audit.append("label_set", repo, number, {"previous": previous, "labels": labels})
     return f"{repo}#{number} etiketler: {', '.join(labels) or '-'}"
 
 
@@ -143,8 +178,12 @@ def add_label(repo: str, number: int, label: str, *, dry_run: bool = True) -> st
     """Tek etiket ekler, mevcutları korur."""
     if dry_run:
         return f"[dry-run] {repo}#{number} +{label}"
+    issue = gh.api(f"/repos/{repo}/issues/{number}") or {}
+    previous = [item.get("name", "") for item in issue.get("labels", [])]
     gh.run(["api", "-X", "POST", f"/repos/{repo}/issues/{number}/labels",
             "-f", f"labels[]={label}"])
+    audit.append("label_set", repo, number,
+                 {"previous": previous, "labels": [*previous, label]})
     return f"{repo}#{number} +{label}"
 
 
@@ -170,6 +209,9 @@ def commit_changes(tree: Worktree, message: str, *, dry_run: bool = True) -> str
     if not verdict:
         raise RuntimeError(f"commit reddedildi: {verdict.reason}")
     tree.git("commit", "-m", message)
+    sha = tree.git("rev-parse", "HEAD").strip()
+    audit.append("commit", tree.repo, None,
+                 {"sha": sha, "branch": tree.branch, "message": message})
     return f"{tree.branch} commit: {message}"
 
 
@@ -185,6 +227,9 @@ def push_branch(tree: Worktree, *, dry_run: bool = True) -> str:
     if not verdict:
         raise RuntimeError(f"push reddedildi: {verdict.reason}")
     tree.git("push", "-u", "origin", tree.branch)
+    repo = getattr(tree, "repo", "")
+    audit.append("push", repo, None,
+                 {"sha": audit.latest_sha(repo, tree.branch), "branch": tree.branch})
     return f"push -u origin {tree.branch}"
 
 
@@ -197,6 +242,9 @@ def push_existing_branch(tree: Worktree, *, dry_run: bool = True) -> str:
     if not verdict:
         raise RuntimeError(f"push reddedildi: {verdict.reason}")
     tree.git("push", "origin", f"HEAD:{tree.branch}")
+    repo = getattr(tree, "repo", "")
+    audit.append("push", repo, None,
+                 {"sha": audit.latest_sha(repo, tree.branch), "branch": tree.branch})
     return f"push origin HEAD:{tree.branch}"
 
 
@@ -215,7 +263,22 @@ def create_draft_pr(repo: str, number: int, branch: str, title: str, *,
     verdict = guard.check_command(command)
     if not verdict:
         raise RuntimeError(f"PR reddedildi: {verdict.reason}")
-    return gh.run(command[1:]).strip() or f"draft PR acildi: {repo} <- {branch}"
+    output = gh.run(command[1:]).strip()
+    pr = _pr_number(output)
+    audit.append("pr_create", repo, number, {"branch": branch, "pr": pr})
+    return output or f"draft PR acildi: {repo} <- {branch}"
+
+
+def _response_id(output: str) -> int | None:
+    try:
+        return int(json.loads(output).get("id"))
+    except (AttributeError, TypeError, ValueError, json.JSONDecodeError):
+        return None
+
+
+def _pr_number(output: str) -> int | None:
+    match = re.search(r"/pull/(\d+)(?:\D|$)", output or "")
+    return int(match.group(1)) if match else None
 
 
 def _changed_files(tree: Worktree) -> list[str]:

@@ -170,6 +170,7 @@ def test_publish_dry_run_makes_no_gh_call(monkeypatch):
 def test_publish_updates_existing_sticky_comment(monkeypatch):
     api_calls = []
     run_calls = []
+    audit_calls = []
 
     def fake_api(path, **kwargs):
         api_calls.append(path)
@@ -181,6 +182,8 @@ def test_publish_updates_existing_sticky_comment(monkeypatch):
 
     monkeypatch.setattr(gate.gh, "api", fake_api)
     monkeypatch.setattr(gate.gh, "run", lambda args: run_calls.append(args) or "")
+    monkeypatch.setattr(gate.audit, "append",
+                        lambda *args, **kwargs: audit_calls.append((args, kwargs)))
     output = gate.publish("ghd", 3, gate.evaluate(facts(), CONFIG), dry_run=False)
     assert "comment updated" in output
     assert any(
@@ -195,6 +198,7 @@ def test_publish_updates_existing_sticky_comment(monkeypatch):
     assert "labels[]=bug" in label_call
     assert "labels[]=safe-to-merge" in label_call
     assert "labels[]=needs-work" not in label_call
+    assert any(call[0][:3] == ("status_write", "Emirfs/ghd", 3) for call in audit_calls)
 
 
 def test_fetch_facts_collects_api_data(monkeypatch):

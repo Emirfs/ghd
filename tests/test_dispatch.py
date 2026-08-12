@@ -114,6 +114,62 @@ class TestReviewPullRequest:
         assert published["engine"] == "omp"
 
 
+class TestResolveConflict:
+    def job(self, head="abc1234"):
+        return Job(repo="Emirfs/ghd", number=27, job_type="resolve_conflict", updated_at=head,
+                   payload={"head_sha": head, "head_branch": "feat/x", "base_branch": "main",
+                            "base_sha": "def5678"})
+
+    def pull(self, head="abc1234", base="def5678"):
+        return {"head": {"sha": head, "ref": "feat/x",
+                          "repo": {"full_name": "Emirfs/ghd"}},
+                "base": {"ref": "main", "sha": base}}
+
+    def test_stale_approval_is_rejected(self, monkeypatch):
+        monkeypatch.setattr(dispatch.gh, "api", lambda path: self.pull("newhead"))
+        outcome = dispatch.resolve_pull_request_conflict(self.job(), CONFIG, dry_run=False)
+        assert not outcome and "eski PR head" in outcome.detail
+
+    def test_stale_base_approval_is_rejected(self, monkeypatch):
+        monkeypatch.setattr(dispatch.gh, "api", lambda path: self.pull(base="newbase"))
+        outcome = dispatch.resolve_pull_request_conflict(self.job(), CONFIG, dry_run=False)
+        assert not outcome and "eski base head" in outcome.detail
+
+    def test_dry_run_makes_no_worktree_or_process(self, monkeypatch):
+        monkeypatch.setattr(dispatch.gh, "api", lambda path: self.pull())
+        monkeypatch.setattr(dispatch.worktree, "revision_session",
+                            lambda *a, **k: pytest.fail("worktree created"))
+        monkeypatch.setattr(dispatch, "_run_process",
+                            lambda *a, **k: pytest.fail("process started"))
+        outcome = dispatch.resolve_pull_request_conflict(self.job(), CONFIG, dry_run=True)
+        assert outcome.ok and "dry-run" in outcome.detail
+
+    def test_merge_tree_output_lists_conflicted_files(self, monkeypatch, tmp_path):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+
+        class Tree:
+            path = tmp_path
+
+            def git(self, *args):
+                return ""
+
+        @contextmanager
+        def session(*args, **kwargs):
+            yield Tree()
+
+        output = ("tree\n100644 " + "a" * 40 + " 1\tsrc/x.py\n"
+                  "100644 " + "b" * 40 + " 2\tsrc/x.py\n")
+        monkeypatch.setattr(dispatch.worktree, "revision_session", session)
+        monkeypatch.setattr(dispatch, "_run_process",
+                            lambda *a, **k: SimpleNamespace(stdout=output, returncode=1))
+        assert dispatch._inspect_conflicted_files(self.job(), CONFIG) == ["src/x.py"]
+
+    def test_unknown_project_test_command_fails_closed(self, tmp_path):
+        with pytest.raises(RuntimeError, match="test komutu bilinmiyor"):
+            dispatch._run_project_tests(tmp_path)
+
+
 class TestRevisePullRequest:
     def revision_job(self):
         return Job(repo="Emirfs/ghd", number=1, job_type="revise", updated_at="t:9",

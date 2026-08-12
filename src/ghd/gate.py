@@ -7,7 +7,7 @@ import fnmatch
 import re
 from dataclasses import dataclass
 
-from . import gh
+from . import audit, gh
 from .config import Config
 # Modul adiyla degil: bu dosyada `publish` adinda bir fonksiyon var.
 from .publish import set_labels, upsert_sticky
@@ -268,6 +268,9 @@ def publish(repo: str, number: int, report: GateReport, *, config: Config | None
         "-f", f"state={report.state}", "-f", f"context={report.status_context}",
         "-f", f"description={_status_description(report)}",
     ])
+    audit.append("status_write", full_name, number, {
+        "sha": report.head_sha, "state": report.state, "context": report.status_context,
+    })
     issue = gh.api(f"/repos/{full_name}/issues/{number}") or {}
     labels = [
         item.get("name", "") for item in issue.get("labels", [])
