@@ -29,7 +29,9 @@ def _load_config(args: argparse.Namespace) -> config_mod.Config:
     path = Path(args.config).expanduser() if getattr(args, "config", None) else None
     if path is not None and not path.is_file():
         raise SystemExit(f"config bulunamadi: {path}")
-    return config_mod.load(path)
+    config = config_mod.load(path)
+    audit.configure(config.daemon.audit_path)
+    return config
 
 
 def cmd_scaffold(args: argparse.Namespace) -> int:

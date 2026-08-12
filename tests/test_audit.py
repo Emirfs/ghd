@@ -94,6 +94,24 @@ def test_labels_restore_previous_set(tmp_path, monkeypatch):
     assert "labels[]=agent:go" in calls[0]
 
 
+def test_labels_restore_empty_set_explicitly(tmp_path, monkeypatch):
+    path = tmp_path / "audit.jsonl"
+    entry = add(path, action="label_set", previous=[])
+    calls = []
+    monkeypatch.setattr(audit.gh, "run", lambda args, **kwargs: calls.append(args) or "")
+    audit.undo(entry.id, path=path, dry_run=False)
+    assert "labels[]=" in calls[0]
+
+
+def test_configured_path_is_used(tmp_path, monkeypatch):
+    path = tmp_path / "state" / "audit.jsonl"
+    monkeypatch.delenv("GHD_AUDIT_PATH", raising=False)
+    monkeypatch.setattr(audit, "_configured_path", None)
+    audit.configure(path)
+    audit.append("comment_create", "Emirfs/ghd", 1)
+    assert path.is_file()
+
+
 def test_status_write_reports_irreversible_without_write(tmp_path):
     path = tmp_path / "audit.jsonl"
     entry = add(path, action="status_write")

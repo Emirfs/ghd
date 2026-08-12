@@ -19,6 +19,7 @@ DEFAULT_PATH = Path.home() / ".ghd" / "audit.jsonl"
 UNDO_ROOT = Path.home() / ".ghd" / "undo"
 REVERSIBLE = {"pr_create", "commit", "push", "comment_create", "label_set"}
 IRREVERSIBLE = {"status_write", "comment_update"}
+_configured_path: Path | None = None
 
 
 class AuditError(RuntimeError):
@@ -34,6 +35,11 @@ class Entry:
     number: int | None
     detail: dict[str, Any] = field(default_factory=dict)
     reverted_by: str | None = None
+
+
+def configure(path: Path) -> None:
+    global _configured_path
+    _configured_path = Path(path)
 
 
 def append(action: str, repo: str, number: int | None = None,
@@ -129,7 +135,7 @@ def latest_sha(repo: str, branch: str, *, path: Path | None = None) -> str:
 
 
 def _path(path: Path | None) -> Path:
-    return Path(path or os.environ.get("GHD_AUDIT_PATH") or DEFAULT_PATH)
+    return Path(path or os.environ.get("GHD_AUDIT_PATH") or _configured_path or DEFAULT_PATH)
 
 
 def _undo_plan(entry: Entry) -> str:
@@ -157,6 +163,7 @@ def _apply_undo(entry: Entry, state_dir: Path) -> dict[str, Any]:
     if entry.action == "label_set":
         labels = list(entry.detail.get("previous") or [])
         args = ["api", "-X", "PUT", f"/repos/{entry.repo}/issues/{entry.number}/labels"]
+        args += ["-f", "labels[]="] if not labels else []
         for label in labels:
             args += ["-f", f"labels[]={label}"]
         gh.run(args)
