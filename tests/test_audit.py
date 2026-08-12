@@ -216,3 +216,18 @@ def test_conflict_engine_must_be_read_only(tmp_path, monkeypatch):
     monkeypatch.setattr(audit.engines, "for_job", lambda kind, cfg: engine)
     with pytest.raises(audit.AuditError, match="read-only"):
         audit._resolve_conflicts(entry, tmp_path, ["x.py"], Config())
+
+
+def test_conflict_symlink_outside_worktree_is_not_read(tmp_path, monkeypatch):
+    outside = tmp_path.parent / "secret.txt"
+    outside.write_text("secret")
+    link = tmp_path / "x.py"
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlink creation unavailable")
+    entry = audit.Entry("id", "ts", "commit", "Emirfs/ghd", None, {"sha": "abcdef1"})
+    engine = type("Engine", (), {"extra_args": ("--no-tools",)})()
+    monkeypatch.setattr(audit.engines, "for_job", lambda kind, cfg: engine)
+    with pytest.raises(audit.AuditError, match="okuma reddedildi"):
+        audit._resolve_conflicts(entry, tmp_path, ["x.py"], Config())

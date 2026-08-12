@@ -212,8 +212,12 @@ def _resolve_conflicts(entry: Entry, root: Path, conflicted: list[str],
         raise AuditError(f"revert conflict cozum motoru bulunamadi: {exc}") from exc
     if not _read_only_engine(engine):
         raise AuditError("revert conflict motoru read-only/no-tools degil")
-    files = {path: (root / path).read_text(encoding="utf-8", errors="replace")
-             for path in conflicted}
+    files: dict[str, str] = {}
+    for path in conflicted:
+        verdict = guard.check_write(path, root)
+        if not verdict:
+            raise AuditError(f"conflict okuma reddedildi: {verdict.reason}: {path}")
+        files[path] = (root / path).read_text(encoding="utf-8", errors="replace")
     prompt = (
         "Resolve this git revert conflict. Return only a JSON object mapping each listed "
         "path to its complete resolved file content. Include every listed path and no others. "
