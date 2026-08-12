@@ -7,6 +7,7 @@ uygulanır.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -175,7 +176,21 @@ def _clear_stale_omp_runtime(stderr: str) -> bool:
         return False
     if clients.name.lower() != "clients" or clients.parent.parent != runtime_root:
         return False
-    shutil.rmtree(clients.parent)
+    stale = runtime_root / f"{clients.parent.name}.stale-{time.time_ns()}"
+    for attempt in range(5):
+        try:
+            os.replace(clients.parent, stale)
+            break
+        except FileNotFoundError:
+            return True
+        except PermissionError:
+            if attempt == 4:
+                return False
+            time.sleep(0.2)
+    try:
+        shutil.rmtree(stale)
+    except OSError:
+        pass
     return True
 
 
