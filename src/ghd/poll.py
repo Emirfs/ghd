@@ -48,6 +48,7 @@ COMMAND_RE = re.compile(r"^\s*/agent\s+([a-z-]+)", re.IGNORECASE | re.MULTILINE)
 
 # Bir issue'nun sablonlu sayilmasi icin gereken en az govde uzunlugu.
 MIN_BODY_CHARS = 40
+LEGACY_BOT_MARKERS = ("🤖 ghd",)
 
 
 @dataclass
@@ -81,9 +82,12 @@ def build_query(config: Config) -> str:
 
 def is_bot_actor(author: str, body: str, config: Config) -> bool:
     """Ajanın kendi ürettiği içerik mi — döngü kırıcının ilk katmanı."""
-    if author and author.lower() != config.github.owner.lower():
+    bot_logins = {config.github.owner.lower()}
+    if config.github.bot_login:
+        bot_logins.add(config.github.bot_login.lower())
+    if author and author.lower() not in bot_logins:
         return False
-    return body.lstrip().startswith(config.github.bot_marker)
+    return body.lstrip().startswith((config.github.bot_marker, *LEGACY_BOT_MARKERS))
 
 
 def parse_command(body: str) -> str | None:

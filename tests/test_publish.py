@@ -92,9 +92,13 @@ class TestUpsertSticky:
 
 class TestRenderReview:
     def test_bot_marker_leads_so_the_loop_breaker_sees_it(self):
-        # poll.is_bot_actor govdenin bot_marker ile BASLAMASINI arar.
         body = publish.render_review("bulgu", CONFIG, engine="omp")
         assert body.startswith(CONFIG.github.bot_marker)
+
+    def test_visible_heading_uses_bot_identity(self):
+        body = publish.render_review("bulgu", CONFIG, engine="omp")
+        assert "## GHeimdall Review" in body
+        assert "ghd review" not in body
 
     def test_review_marker_is_present(self):
         assert publish.REVIEW_MARKER in publish.render_review("bulgu", CONFIG)

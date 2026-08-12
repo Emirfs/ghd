@@ -45,8 +45,11 @@ class DaemonConfig:
 @dataclass(frozen=True)
 class GithubConfig:
     owner: str = "Emirfs"
-    bot_marker: str = "🤖 ghd"
+    bot_marker: str = "<!-- gheimdall -->"
     repos: tuple[str, ...] = ()
+    app_id: int | None = None
+    app_private_key: Path | None = None
+    bot_login: str = ""
 
     def full_name(self, repo: str) -> str:
         return repo if "/" in repo else f"{self.owner}/{repo}"
@@ -121,8 +124,12 @@ def _from_dict(raw: dict[str, Any], source: Path | None = None) -> Config:
     )
     github = GithubConfig(
         owner=github_raw.get("owner", "Emirfs"),
-        bot_marker=github_raw.get("bot_marker", "🤖 ghd"),
+        bot_marker=github_raw.get("bot_marker", "<!-- gheimdall -->"),
         repos=tuple(github_raw.get("repos", ())),
+        app_id=int(github_raw["app_id"]) if github_raw.get("app_id") else None,
+        app_private_key=(Path(github_raw["app_private_key"]).expanduser()
+                         if github_raw.get("app_private_key") else None),
+        bot_login=github_raw.get("bot_login", ""),
     )
     gate = GateConfig(
         status_context=gate_raw.get("status_context", "ghd/safe-to-merge"),

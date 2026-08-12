@@ -19,8 +19,19 @@ class TestLoad:
     def test_example_config_parses(self):
         cfg = config_mod.load(EXAMPLE)
         assert "ghd" in cfg.github.repos
+        assert cfg.github.app_id is None
         assert cfg.engines["implement"] == "codex"
         assert cfg.gate.status_context == "ghd/safe-to-merge"
+
+    def test_github_app_config_expands_private_key(self, tmp_path):
+        cfg = config_mod._from_dict({"github": {
+            "app_id": 4567904,
+            "app_private_key": str(tmp_path / "gheimdall.pem"),
+            "bot_login": "gheimdall[bot]",
+        }})
+        assert cfg.github.app_id == 4567904
+        assert cfg.github.app_private_key == tmp_path / "gheimdall.pem"
+        assert cfg.github.bot_login == "gheimdall[bot]"
 
     def test_engine_subtables_are_not_job_types(self):
         cfg = config_mod.load(EXAMPLE)

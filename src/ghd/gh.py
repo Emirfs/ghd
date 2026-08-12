@@ -7,11 +7,36 @@ daemon token tutmaz. Yazan çağrılar `dry_run` ile kapatılabilir.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+import time
+import urllib.error
+import urllib.request
+from base64 import urlsafe_b64encode
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding
+
+from .config import GithubConfig
+
 DEFAULT_TIMEOUT = 60
+API_ROOT = "https://api.github.com"
+
+
+@dataclass
+class _AppAuth:
+    app_id: int
+    private_key: Path
+    owner: str
+    token: str = ""
+    expires_at: float = 0.0
+
+
+_app_auth: _AppAuth | None = None
 
 
 class GhError(RuntimeError):
@@ -32,15 +57,29 @@ def available() -> bool:
     return shutil.which("gh") is not None
 
 
+def configure(config: GithubConfig) -> None:
+    """Configure optional GitHub App auth without changing `gh auth` state."""
+    global _app_auth
+    if config.app_id is None or config.app_private_key is None:
+        _app_auth = None
+        return
+    _app_auth = _AppAuth(config.app_id, config.app_private_key, config.owner)
+
+
 def run(args: list[str], *, timeout: int = DEFAULT_TIMEOUT, check: bool = True) -> str:
     """`gh <args>` çalıştırır, stdout döner."""
     if not available():
         raise GhNotFound("gh CLI bulunamadi — https://cli.github.com")
 
+    env = None
+    if _app_auth is not None:
+        env = dict(os.environ)
+        env["GH_TOKEN"] = _installation_token(_app_auth)
     result = subprocess.run(
         ["gh", *args],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
         timeout=timeout,
+        env=env,
     )
     if check and result.returncode != 0:
         raise GhError(args, result.returncode, result.stderr)
@@ -95,6 +134,66 @@ def ensure_label(repo: str, name: str, description: str, *, color: str = "5319e7
     except GhError as exc:
         return f"label {name} basarisiz: {exc.stderr}"
     return f"label {name} hazir"
+
+
+def _installation_token(auth: _AppAuth) -> str:
+    if auth.token and time.time() < auth.expires_at - 300:
+        return auth.token
+
+    jwt = _app_jwt(auth)
+    installations = _app_request("GET", "/app/installations", jwt)
+    installation = next(
+        (item for item in installations
+         if (item.get("account") or {}).get("login", "").lower() == auth.owner.lower()),
+        None,
+    )
+    if installation is None:
+        raise RuntimeError(f"GitHub App {auth.owner} hesabina kurulu degil")
+    payload = _app_request(
+        "POST", f"/app/installations/{installation['id']}/access_tokens", jwt,
+    )
+    auth.token = payload["token"]
+    auth.expires_at = time.time() + 3600
+    return auth.token
+
+
+def _app_jwt(auth: _AppAuth) -> str:
+    now = int(time.time())
+    header = _b64_json({"alg": "RS256", "typ": "JWT"})
+    claims = _b64_json({"iat": now - 60, "exp": now + 540, "iss": str(auth.app_id)})
+    message = f"{header}.{claims}".encode("ascii")
+    try:
+        key = serialization.load_pem_private_key(auth.private_key.read_bytes(), password=None)
+    except (OSError, ValueError, TypeError) as exc:
+        raise RuntimeError(f"GitHub App private key okunamadi: {auth.private_key}") from exc
+    signature = key.sign(message, padding.PKCS1v15(), hashes.SHA256())
+    return f"{header}.{claims}.{_b64(signature)}"
+
+
+def _app_request(method: str, path: str, jwt: str) -> Any:
+    request = urllib.request.Request(
+        f"{API_ROOT}{path}", method=method,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {jwt}",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "ghd",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=DEFAULT_TIMEOUT) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:300]
+        raise RuntimeError(f"GitHub App API {method} {path} basarisiz ({exc.code}): {detail}") from exc
+
+
+def _b64_json(value: dict[str, Any]) -> str:
+    return _b64(json.dumps(value, separators=(",", ":")).encode("utf-8"))
+
+
+def _b64(value: bytes) -> str:
+    return urlsafe_b64encode(value).rstrip(b"=").decode("ascii")
 
 
 def _iter_json(text: str):

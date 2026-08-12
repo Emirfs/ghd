@@ -85,7 +85,9 @@ def render_review(findings: str, config: Config, *, engine: str = "",
     """
     body = (findings or "").strip() or "Bulgu yok."
     marker = review_marker(head_sha) if head_sha else REVIEW_MARKER
-    return (f"{config.github.bot_marker} review · motor: `{engine or 'bilinmiyor'}`\n"
+    return (f"{config.github.bot_marker}\n"
+            f"## GHeimdall Review\n\n"
+            f"<sub>Engine: `{engine or 'bilinmiyor'}`</sub>\n\n"
             f"{marker}\n\n{body}")
 
 
