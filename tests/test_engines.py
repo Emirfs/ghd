@@ -14,8 +14,8 @@ CONFIG = Config(
     engine_settings={
         "omp": {"bin": "omp", "extra_args": ["-p", "--no-session"],
                  "model": "google-antigravity/gemini-3.6-flash-high"},
-        "codex_review": {"bin": "codex", "extra_args": ["exec", "--sandbox", "read-only",
-                                                         "--ephemeral"],
+        "codex_review": {"bin": "codex", "extra_args": ["exec", "--skip-git-repo-check",
+                                                          "--sandbox", "read-only", "--ephemeral"],
                          "model": "gpt-5.6-terra"},
         "ollama": {"bin": "ollama", "model": "qwen3:4b"},
     },
@@ -79,7 +79,7 @@ class TestCommandShape:
     def test_review_uses_terra_in_read_only_ephemeral_mode(self):
         command = engines.for_job("review", CONFIG).build_command("PROMPT")
         assert command == [
-            "codex", "exec", "--sandbox", "read-only", "--ephemeral",
+            "codex", "exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral",
             "--model", "gpt-5.6-terra", "PROMPT",
         ]
 

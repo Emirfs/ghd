@@ -9,8 +9,12 @@ state_dir = "~/.ghd"
 
 [github]
 owner = "Emirfs"
-# Ajanın yorumlarını kendi işi sanmaması için kullandığı önek
-bot_marker = "🤖 ghd"
+# Ajanın yorumlarını kendi işi sanmaması için kullandığı görünmez önek
+bot_marker = "<!-- gheimdall -->"
+# GitHub App kimligi opsiyonel; private key repo disinda kalir.
+# app_id = 4567904
+# app_private_key = "~/.ghd/gheimdall.pem"
+# bot_login = "gheimdall[bot]"
 
 # İzlenen repolar. Yeni repo eklemek = buraya bir satır.
 repos = [
@@ -58,7 +62,7 @@ extra_args = ["exec"]
 [engines.codex_review]
 bin = "codex"
 model = "gpt-5.6-terra"
-extra_args = ["exec", "--sandbox", "read-only", "--ephemeral"]
+extra_args = ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral"]
 
 [engines.claude]
 bin = "claude"
