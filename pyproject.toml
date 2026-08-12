@@ -3,7 +3,7 @@ name = "ghd"
 version = "0.1.0"
 description = "Otonom GitHub ajan daemon'ı — issue'dan PR'a, merge kullanıcıda"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = ["cryptography>=43"]
 
 [project.scripts]
 ghd = "ghd.cli:main"

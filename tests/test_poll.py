@@ -8,7 +8,8 @@ from ghd import poll, publish
 from ghd.config import Config, GithubConfig
 
 CONFIG = Config(
-    github=GithubConfig(owner="Emirfs", bot_marker="🤖 ghd", repos=("ghd", "mnemo")),
+    github=GithubConfig(owner="Emirfs", bot_marker="🤖 ghd", repos=("ghd", "mnemo"),
+                        bot_login="gheimdall[bot]"),
     engines={"implement": "codex", "review": "claude", "triage": "ollama", "label": "ollama",
              "fix_ci": "codex", "docs_sync": "omp"},
 )
@@ -50,6 +51,9 @@ class TestBotFilter:
 
     def test_own_plain_comment_is_not_bot(self):
         assert not poll.is_bot_actor("Emirfs", "/agent review", CONFIG)
+
+    def test_github_app_marked_comment_is_bot(self):
+        assert poll.is_bot_actor("gheimdall[bot]", "🤖 ghd rapor", CONFIG)
 
     def test_other_actor_is_never_bot(self):
         assert not poll.is_bot_actor("baskasi", "🤖 ghd rapor", CONFIG)

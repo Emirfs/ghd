@@ -14,6 +14,7 @@
 | `src/ghd/` | Daemon. Modül başına tek sorumluluk (aşağıda). |
 | `tests/` | pytest. Öncelik `guard` ve `gate` kurallarında. |
 | `docs/` | Mimari, iş tipleri, sorun giderme. |
+| `assets/` | Proje ve GHeimdall marka görselleri. |
 | `config.example.toml` | Yapılandırma şablonu. `config.toml` makineye özel, versiyonlanmaz. |
 
 ## `src/ghd/` modülleri
