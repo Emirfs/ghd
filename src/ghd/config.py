@@ -17,6 +17,7 @@ AGENT_LABELS: dict[str, str] = {
     "agent:working": "ghd uzerinde calisiyor",
     "agent:done": "ghd draft PR acti",
     "agent:blocked": "ghd durdu — insan mudahalesi gerekiyor",
+    "agent:resolve-conflict": "GHeimdall PR conflict cozumunu uygulasin",
 }
 
 DEFAULT_CONFIG_NAMES = ("config.toml",)

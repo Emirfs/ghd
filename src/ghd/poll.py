@@ -21,6 +21,7 @@ LABEL_GO = "agent:go"
 LABEL_WORKING = "agent:working"
 LABEL_DONE = "agent:done"
 LABEL_BLOCKED = "agent:blocked"
+LABEL_RESOLVE_CONFLICT = "agent:resolve-conflict"
 
 # Ajanin uzerinde calistigi ya da durdugu isler yeniden kuyruga girmez.
 TERMINAL_LABELS = (LABEL_WORKING, LABEL_BLOCKED)
@@ -32,6 +33,8 @@ JOB_REVIEW = "review"
 JOB_REVISE = "revise"
 JOB_FIX_CI = "fix_ci"
 JOB_DOCS_SYNC = "docs_sync"
+JOB_CONFLICT_PROPOSAL = "conflict_proposal"
+JOB_RESOLVE_CONFLICT = "resolve_conflict"
 
 # Yorumdaki `/agent <komut>` -> is tipi.
 COMMAND_JOBS: dict[str, str] = {
@@ -125,12 +128,18 @@ def derive_jobs(event: Event, config: Config) -> list[Job]:
 
     reviewed_heads: set[str] = set()
     latest_reviews: dict[str, tuple[tuple[str, int], dict[str, Any], str]] = {}
+    conflict_proposal: dict[str, Any] | None = None
 
     # Yorum komutlari her sey icin gecerli; bot review yorumlari ise zinciri surdurur.
     for comment in event.comments:
         author = comment.get("user", {}).get("login", "")
         body = comment.get("body", "") or ""
         parsed_review = publish.parse_review(body) if is_bot_actor(author, body, config) else None
+        proposal_ref = publish.parse_conflict_proposal(body)
+        current_ref = (event.head_sha, str(event.extra.get("base_sha") or ""))
+        if event.is_pull_request and proposal_ref == current_ref:
+            conflict_proposal = comment
+            continue
         if event.is_pull_request and parsed_review is not None:
             reviewed_head, findings = parsed_review
             reviewed_heads.add(reviewed_head)
@@ -147,6 +156,31 @@ def derive_jobs(event: Event, config: Config) -> list[Job]:
                 comment_id=comment.get("id"), command_body=body.strip()[:500])
 
     if event.is_pull_request:
+        if event.extra.get("mergeable_state") == "dirty":
+            owner_reactions = [reaction for reaction in
+                               ((conflict_proposal or {}).get("reactions_data") or [])
+                               if reaction.get("content") == "rocket"
+                               and (reaction.get("user") or {}).get("login", "").lower()
+                               == config.github.owner.lower()]
+            approved = LABEL_RESOLVE_CONFLICT in event.labels or bool(owner_reactions)
+            if approved:
+                stamp = max(
+                    (reaction.get("created_at", "") for reaction in owner_reactions),
+                    default=event.updated_at,
+                )
+                add(JOB_RESOLVE_CONFLICT, updated_at=f"{event.head_sha}:{stamp}",
+                    head_sha=event.head_sha,
+                    base_sha=event.extra.get("base_sha", ""),
+                    head_branch=event.extra.get("head_branch", ""),
+                    base_branch=event.extra.get("base_branch", ""),
+                    proposal_comment_id=(conflict_proposal or {}).get("id"),
+                    engine=config.engine_for(JOB_REVIEW))
+            elif conflict_proposal is None:
+                add(JOB_CONFLICT_PROPOSAL, updated_at=event.head_sha,
+                    head_sha=event.head_sha,
+                    base_sha=event.extra.get("base_sha", ""),
+                    head_branch=event.extra.get("head_branch", ""),
+                    base_branch=event.extra.get("base_branch", ""))
         latest = latest_reviews.get(event.head_sha)
         if latest is not None and latest[2] != "Bulgu yok.":
             key, comment, findings = latest
@@ -242,6 +276,20 @@ def _fetch_pr_state(event: Event) -> None:
         sha = (pr or {}).get("head", {}).get("sha", "")
         event.head_sha = sha
         event.draft = bool((pr or {}).get("draft", event.draft))
+        event.extra.update(
+            mergeable_state=(pr or {}).get("mergeable_state", ""),
+            head_branch=((pr or {}).get("head") or {}).get("ref", ""),
+            base_branch=((pr or {}).get("base") or {}).get("ref", ""),
+            base_sha=((pr or {}).get("base") or {}).get("sha", ""),
+        )
+        for comment in event.comments:
+            if publish.parse_conflict_proposal(comment.get("body", "")) == (
+                    sha, str(event.extra.get("base_sha") or "")):
+                reactions = gh.api(
+                    f"/repos/{event.repo}/issues/comments/{comment.get('id')}/reactions",
+                    paginate=True,
+                ) or []
+                comment["reactions_data"] = reactions
         if not sha:
             return
         status = gh.api(f"/repos/{event.repo}/commits/{sha}/status")
