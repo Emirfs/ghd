@@ -2,6 +2,8 @@
 
 `ghd scaffold` bu dosyayı uygular. Tek kaynak burasıdır.
 
+Yeni repo oluşturma sırası, görünürlük ve kayıt kuralları için `rules/NEW-REPO.md` kullanılır.
+
 ## Zorunlu kök dosyaları
 
 | Dosya | İçerik |
