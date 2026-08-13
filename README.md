@@ -40,7 +40,7 @@ ghd poll --dry-run          # GitHub'ı tara, üretilecek işleri listele (yazma
 ghd poll                    # tara ve işleri kuyruğa yaz
 ghd labels <repo>           # agent:* etiketlerini oluştur (varsayılan dry-run)
 ghd scaffold <repo>         # proje iskeletini uygula (varsayılan dry-run)
-ghd scaffold --all          # Projects altındaki tüm ana repoları denetle
+ghd scaffold --all          # Projects altındaki tüm Emirfs repolarını denetle
 ghd run <repo> <issue>      # tek işi elle tetikle
 ghd gate <repo> <pr>        # safe-to-merge kapısını elle çalıştır
 ghd undo <audit-id>         # bir eylemi revert PR'ı ile geri al

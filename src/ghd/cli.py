@@ -28,10 +28,17 @@ def _resolve_repo(name: str) -> Path:
 def _project_repos(root: Path = PROJECTS_ROOT) -> list[Path]:
     if not root.is_dir():
         raise SystemExit(f"Projects dizini bulunamadi: {root}")
-    return sorted(
-        (entry for entry in root.iterdir() if entry.is_dir() and (entry / ".git").is_dir()),
-        key=lambda path: path.name.lower(),
-    )
+    repos = []
+    for entry in root.iterdir():
+        if not entry.is_dir() or not (entry / ".git").is_dir():
+            continue
+        try:
+            remote = scaffold._git(entry, "remote", "get-url", "origin").strip().lower()
+        except RuntimeError:
+            continue
+        if "github.com/emirfs/" in remote or "github.com:emirfs/" in remote:
+            repos.append(entry)
+    return sorted(repos, key=lambda path: path.name.lower())
 
 
 def _load_config(args: argparse.Namespace) -> config_mod.Config:

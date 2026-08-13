@@ -68,4 +68,4 @@ Taşıma her zaman `git mv` ile. `git log --follow` geçmişi göstermeye devam 
 "legacy.ps1" = "Installer bu dosyayı repo kökünde arıyor"
 ```
 
-- `ghd scaffold --all`, `Projects` altındaki ana Git repolarının tamamını salt okunur denetler. Zorunlu kök dosyaları uyumluluk koşuludur. Taşımalar çalışma riski nedeniyle yalnız öneridir; uyumsuzluk sayılmaz ve repo başına gözden geçirilmeden uygulanmaz. Muaf yollar önerilerden de çıkarılır.
+- `ghd scaffold --all`, `Projects` altındaki `Emirfs` GitHub repolarının tamamını salt okunur denetler. Zorunlu kök dosyaları uyumluluk koşuludur. Taşımalar çalışma riski nedeniyle yalnız öneridir; uyumsuzluk sayılmaz ve repo başına gözden geçirilmeden uygulanmaz. Muaf yollar önerilerden de çıkarılır.
