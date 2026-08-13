@@ -7,10 +7,14 @@ Kaynak: rules/LAYOUT.md
 from __future__ import annotations
 
 import subprocess
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import layout
+
+
+EXEMPTIONS_FILE = ".ghd-layout.toml"
 
 
 @dataclass
@@ -24,6 +28,11 @@ class Plan:
     @property
     def empty(self) -> bool:
         return not self.creates and not self.moves
+
+    @property
+    def compliant(self) -> bool:
+        """Taşıma önerileri çalışma riski taşıyabildiğinden zorunlu değildir."""
+        return not self.creates
 
 
 def _git(root: Path, *args: str) -> str:
@@ -69,6 +78,25 @@ def _target_dir(entry: Path, project_type: str) -> str | None:
     return layout.EXT_TARGETS.get(suffix)
 
 
+def _load_exemptions(root: Path) -> dict[str, str]:
+    path = root / EXEMPTIONS_FILE
+    if not path.is_file():
+        return {}
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise ValueError(f"{EXEMPTIONS_FILE} okunamadi: {exc}") from exc
+    exemptions = data.get("exemptions", {})
+    if not isinstance(exemptions, dict) or not all(
+        isinstance(name, str) and isinstance(reason, str) and reason.strip()
+        for name, reason in exemptions.items()
+    ):
+        raise ValueError(
+            f"{EXEMPTIONS_FILE} [exemptions] tablosunda yol = gerekce biciminde olmali"
+        )
+    return exemptions
+
+
 def build_plan(root: Path) -> Plan:
     """Repo için iskelet planını çıkarır. Hiçbir dosyaya dokunmaz."""
     root = root.resolve()
@@ -78,6 +106,7 @@ def build_plan(root: Path) -> Plan:
     plan = Plan(root=root, project_type=project_type)
 
     config_text = _build_config_text(root)
+    exemptions = _load_exemptions(root)
 
     for name in layout.REQUIRED_ROOT_FILES:
         if name not in names:
@@ -88,6 +117,9 @@ def build_plan(root: Path) -> Plan:
         if name.startswith("."):
             continue
         if _is_protected(name, project_type):
+            continue
+        if name in exemptions:
+            plan.skips.append((name, f"muaf: {exemptions[name]}"))
             continue
 
         target = _target_dir(entry, project_type)
@@ -188,12 +220,12 @@ def format_plan(plan: Plan) -> str:
         lines.append("  olusturulacak:")
         lines.extend(f"    + {rel}" for rel, _ in plan.creates)
     if plan.moves:
-        lines.append("  tasinacak:")
+        lines.append("  istege bagli tasima onerileri:")
         lines.extend(f"    {src} -> {dst}" for src, dst in plan.moves)
     if plan.skips:
         lines.append("  dokunulmayacak:")
         lines.extend(f"    {name}  ({reason})" for name, reason in plan.skips)
-    if plan.empty:
+    if plan.compliant:
         lines.append("  iskelet zaten standarda uygun.")
 
     return "\n".join(lines)

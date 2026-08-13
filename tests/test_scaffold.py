@@ -53,11 +53,14 @@ class TestBuildPlan:
         assert content.strip() == "AGENTS.md"
 
     def test_moves_docs_and_assets(self, repo: Path):
+        for name in layout.REQUIRED_ROOT_FILES:
+            (repo / name).write_text("x", encoding="utf-8")
         (repo / "DESIGN.md").write_text("d", encoding="utf-8")
         (repo / "logo.png").write_bytes(b"\x89PNG")
         plan = scaffold.build_plan(repo)
         assert ("DESIGN.md", "docs/DESIGN.md") in plan.moves
         assert ("logo.png", "assets/logo.png") in plan.moves
+        assert plan.compliant
 
     def test_required_root_files_are_never_moved(self, repo: Path):
         for name in layout.REQUIRED_ROOT_FILES:
@@ -96,6 +99,29 @@ class TestBuildPlan:
         (repo / "old").mkdir()
         plan = scaffold.build_plan(repo)
         assert ("old", "archive/old") in plan.moves
+
+    def test_reasoned_exemption_prevents_move(self, repo: Path):
+        (repo / "legacy.ps1").write_text("# required at root", encoding="utf-8")
+        (repo / ".ghd-layout.toml").write_text(
+            '[exemptions]\n"legacy.ps1" = "installer expects this path"\n',
+            encoding="utf-8",
+        )
+
+        plan = scaffold.build_plan(repo)
+
+        assert not any(src == "legacy.ps1" for src, _ in plan.moves)
+        assert ("legacy.ps1", "muaf: installer expects this path") in plan.skips
+
+    def test_exemption_requires_reason(self, repo: Path):
+        (repo / ".ghd-layout.toml").write_text(
+            '[exemptions]\n"legacy.ps1" = ""\n', encoding="utf-8"
+        )
+
+        with pytest.raises(ValueError, match="yol = gerekce"):
+            scaffold.build_plan(repo)
+
+    def test_missing_root_file_is_noncompliant(self, repo: Path):
+        assert not scaffold.build_plan(repo).compliant
 
 
 class TestApplyPlan:
