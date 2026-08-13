@@ -65,4 +65,5 @@ Repo kod ve kuralları tutar. Durum makineye özeldir ve repoya girmez:
 
 - `rules/GITHUB-RULES.md` — tüm ajanların uyduğu GitHub kuralları
 - `rules/LAYOUT.md` — proje iskeleti standardı
+- `rules/NEW-REPO.md` — yeni repo oluşturma ve ilk yayın kontrol listesi
 - `docs/` — mimari, iş tipleri, sorun giderme

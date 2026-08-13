@@ -8,6 +8,7 @@
 |---|---|
 | `rules/GITHUB-RULES.md` | **Tek kaynak.** Tüm ajanların uyduğu GitHub kuralları. Buradan 4 CLI'a ve her repoya dağıtılır. |
 | `rules/LAYOUT.md` | Proje iskeleti standardı. `scaffold` bunu uygular. |
+| `rules/NEW-REPO.md` | Yeni repo kararları, yerel kayıt, ilk yayın ve doğrulama standardı. |
 | `rules/AGENTS.template.md` | Repo içi `AGENTS.md` iskeleti. `{{CORE}}` ve `{{...}}` yer tutucuları doldurulur. |
 | `rules/templates/` | Proje tipi başına `README` / `CONTEXT` / `.gitignore` şablonları. |
 | `scripts/sync-rules.ps1` | Kuralları Claude / Codex / OpenCode / OMP / Gemini'ye dağıtır. Idempotent, `-WhatIf` destekli. |
