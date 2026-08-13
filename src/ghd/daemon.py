@@ -7,6 +7,7 @@ blocked; leaving one queued would prevent later supported jobs from running.
 
 from __future__ import annotations
 
+import sys
 import time
 
 from . import dispatch, poll, publish, queue
@@ -66,7 +67,16 @@ def run(config: Config, *, once: bool = False, dry_run: bool = False) -> int:
     """Run until STOP, Ctrl+C, or one completed cycle when requested."""
     try:
         while not config.daemon.stop_path.exists():
-            run_cycle(config, dry_run=dry_run)
+            try:
+                run_cycle(config, dry_run=dry_run)
+            except Exception as exc:
+                if once:
+                    raise
+                print(
+                    f"daemon cycle failed; retrying: {type(exc).__name__}: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
             if once:
                 break
             time.sleep(config.daemon.poll_interval_seconds)

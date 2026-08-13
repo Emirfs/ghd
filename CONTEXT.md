@@ -12,6 +12,7 @@
 | `rules/templates/` | Proje tipi başına `README` / `CONTEXT` / `.gitignore` şablonları. |
 | `scripts/sync-rules.ps1` | Kuralları Claude / Codex / OpenCode / OMP / Gemini'ye dağıtır. Idempotent, `-WhatIf` destekli. |
 | `src/ghd/` | Daemon. Modül başına tek sorumluluk (aşağıda). |
+| `tools/install-service.ps1` | Windows logon Scheduled Task kurulumu; pilde de çalışır. |
 | `tests/` | pytest. Öncelik `guard` ve `gate` kurallarında. |
 | `docs/` | Mimari, iş tipleri, sorun giderme. |
 | `assets/` | Proje ve GHeimdall marka görselleri. |

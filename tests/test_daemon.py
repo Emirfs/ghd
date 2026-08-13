@@ -115,6 +115,38 @@ def test_ctrl_c_blocks_claimed_job_and_exits_cleanly(tmp_path, monkeypatch):
     assert statuses(cfg) == {queue.STATUS_BLOCKED: 1}
 
 
+def test_daemon_retries_cycle_error_in_continuous_mode(tmp_path, monkeypatch, capsys):
+    cfg = config(tmp_path)
+    calls = 0
+
+    def run_cycle(unused, *, dry_run):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("network unavailable")
+        cfg.daemon.stop_path.touch()
+        return 0
+
+    monkeypatch.setattr(daemon, "run_cycle", run_cycle)
+
+    assert daemon.run(cfg) == 0
+    assert calls == 2
+    assert "network unavailable" in capsys.readouterr().err
+
+
+def test_once_propagates_cycle_error(tmp_path, monkeypatch):
+    cfg = config(tmp_path)
+    monkeypatch.setattr(daemon, "run_cycle", lambda *args, **kwargs: (_ for _ in ()).throw(
+        RuntimeError("network unavailable")))
+
+    try:
+        daemon.run(cfg, once=True)
+    except RuntimeError as exc:
+        assert str(exc) == "network unavailable"
+    else:
+        raise AssertionError("cycle error was swallowed")
+
+
 def test_cli_daemon_forwards_flags(tmp_path, monkeypatch):
     cfg = config(tmp_path)
     seen = {}

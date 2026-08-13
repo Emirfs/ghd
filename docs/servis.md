@@ -40,7 +40,7 @@ $task.Actions
 $task.Settings
 ```
 
-Task sonraki oturum acmada baslar. Kaydi degistirmeden elle test etmek icin `Start-ScheduledTask -TaskName ghd -TaskPath '\'` kullanilabilir.
+Task sonraki oturum acmada baslar ve bilgisayar pildeyken de calisir. Kaydi degistirmeden elle test etmek icin `Start-ScheduledTask -TaskName ghd -TaskPath '\'` kullanilabilir.
 
 ## Durdurma
 
@@ -76,6 +76,7 @@ Get-Content -LiteralPath (Join-Path $HOME '.ghd\daemon.log') -Tail 100 -Wait
 - `LastTaskResult` sifir degilse logu ve task bilgisini birlikte inceleyin: `Get-ScheduledTaskInfo -TaskName ghd -TaskPath '\'`.
 - `0x80070005` veya `Access is denied` hatasinda PowerShell'i yonetici olarak acip kurulum/kaldirma komutunu yeniden calistirin.
 - Daemon hemen cikiyorsa `.venv\Scripts\python.exe -u -m ghd.cli --config .\config.toml daemon` komutunu repo kokunde gorunur konsolda calistirin.
+- Oturum acilisinda ag henuz hazir degilse daemon hatayi loglar ve bir sonraki tarama araliginda yeniden dener.
 - STOP varken daemon is almaz. Devam etmek icin `~/.ghd/STOP` dosyasini kaldirin.
 
 ## Kaldirma
