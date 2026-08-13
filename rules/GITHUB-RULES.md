@@ -90,6 +90,6 @@ Ortak dizinler: `docs/` (md dokümanlar) · `tools/` (script) · `assets/` (gör
 - Görünürlük açıkça belirtilmediyse `private`; lisans kullanıcı seçmeden eklenmez.
 - Resmi dil/araç oluşturucusu önce çalıştırılır, sonra ghd kök dosyaları eklenir. Çalışan araç zinciri standarda uydurmak için taşınmaz.
 - İlk committen önce `README.md`, `AGENTS.md`, `CONTEXT.md`, `CLAUDE.md`, `.gitignore` ve secret/build çıktısı kontrolü zorunlu.
-- Repo `~/Projects/PROJECTS.json` kaydına eklenir; daemon izleyecekse `ghd/config.toml` `github.repos` listesine de eklenir.
+- Repo `~/Projects/PROJECTS.json` içindeki `projects` ve `githubRepos` listelerine eklenir; daemon kapsamı bu tek kaynaktan gelir.
 - İlk commit `chore: initialize repository`; sonraki işler issue + branch + draft PR akışını kullanır.
-- Son kapı: `ghd scaffold <repo>` ve `ghd scaffold --all` zorunlu dosya eksiği vermemeli.
+- Son kapı: `ghd scaffold <repo>`, `ghd scaffold --all` ve `ghd audit --all` hata vermemeli.

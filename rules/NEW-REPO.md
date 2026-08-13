@@ -52,7 +52,7 @@ Repo `~/Projects/PROJECTS.json` içindeki `projects` listesine eklenir:
 - Kod, ürün veya protokol terimlerinden oluşan `keywords`
 - Ortak hafıza gerekiyorsa `memoryProject` ve repo kökünde `.mnemo-project`
 
-Daemon bu repoyu izleyecekse `ghd/config.toml` içindeki `github.repos` listesine de eklenir. Public şablon olan `config.example.toml`, yalnız genel desteklenen repo listesi gerçekten değişiyorsa güncellenir.
+Daemon repo kapsamı aynı dosyadaki `githubRepos` listesinden gelir. Yeni `Emirfs` reposu yerel metadata kaydıyla birlikte bu listeye de eklenir; `ghd/config.toml` içinde ikinci repo listesi tutulmaz.
 
 ## 5. GitHub oluşturma ve ilk yayın
 
@@ -79,6 +79,7 @@ Daemon bu repoyu izleyecekse `ghd/config.toml` içindeki `github.repos` listesin
 ```powershell
 ghd scaffold <repo>
 ghd scaffold --all
+ghd audit --all
 git status --short
 gh repo view --json nameWithOwner,visibility,defaultBranchRef
 ```
@@ -87,6 +88,7 @@ Kabul koşulları:
 
 - `ghd scaffold <repo>` zorunlu kök dosyası önermiyor.
 - Repo `PROJECTS.json` ile doğru çözümleniyor.
+- `ghd audit --all` yeni repo için hata vermiyor.
 - Remote `Emirfs/<repo>` ve default branch `main`.
 - Takip edilen dosyalarda secret veya gerekçesiz build çıktısı yok; ignore edilen yerel kalıntılar da gözden geçirilmiş.
 - README komutları en az bir kez çalıştırılmış veya doğrulanamama nedeni yazılmış.

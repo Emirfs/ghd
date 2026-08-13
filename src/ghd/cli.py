@@ -7,8 +7,8 @@ import sys
 from pathlib import Path
 
 from . import (
-    __version__, config as config_mod, dispatch, docs, doctor, gate, gh, poll as poll_mod, queue,
-    scaffold,
+    __version__, config as config_mod, dispatch, docs, doctor, fleet, gate, gh,
+    poll as poll_mod, projects, queue, repo_new, scaffold,
 )
 from . import daemon as daemon_mod
 
@@ -29,7 +29,12 @@ def _project_repos(root: Path = PROJECTS_ROOT) -> list[Path]:
     if not root.is_dir():
         raise SystemExit(f"Projects dizini bulunamadi: {root}")
     repos = []
-    for entry in root.iterdir():
+    try:
+        entries = projects.load(root / "PROJECTS.json").projects
+    except ValueError as exc:
+        raise SystemExit(str(exc))
+    for project in entries:
+        entry = root / project.path
         if not entry.is_dir() or not (entry / ".git").is_dir():
             continue
         try:
@@ -39,6 +44,10 @@ def _project_repos(root: Path = PROJECTS_ROOT) -> list[Path]:
         if "github.com/emirfs/" in remote or "github.com:emirfs/" in remote:
             repos.append(entry)
     return sorted(repos, key=lambda path: path.name.lower())
+
+
+def _catalog_path() -> Path:
+    return PROJECTS_ROOT / "PROJECTS.json"
 
 
 def _load_config(args: argparse.Namespace) -> config_mod.Config:
@@ -83,6 +92,29 @@ def cmd_scaffold(args: argparse.Namespace) -> int:
         print(f"  {line}")
     print("\nDegisiklikler staged. Gozden gecir, sonra commit et.")
     return 0
+
+
+def cmd_new(args: argparse.Namespace) -> int:
+    try:
+        plan = repo_new.build_plan(
+            args.name, projects_root=PROJECTS_ROOT, catalog_path=_catalog_path(),
+            visibility=args.visibility, project_type=args.type,
+        )
+    except ValueError as exc:
+        raise SystemExit(str(exc))
+    print(repo_new.format_plan(plan))
+    if not args.apply:
+        print("\n(dry-run — olusturmak ve GitHub'a push etmek icin --apply)")
+        return 0
+    repo_new.apply(plan, description=args.description)
+    print(f"\nOlusturuldu: https://github.com/Emirfs/{args.name}")
+    return 0
+
+
+def cmd_fleet_audit(args: argparse.Namespace) -> int:
+    checks = fleet.audit_all(_catalog_path(), PROJECTS_ROOT)
+    print(fleet.render(checks))
+    return 0 if fleet.healthy(checks) else 1
 
 
 def cmd_poll(args: argparse.Namespace) -> int:
@@ -241,6 +273,21 @@ def main(argv: list[str] | None = None) -> int:
                                  help="Projects altindaki tum ana Git repolarini denetle")
     p_scaffold.add_argument("--apply", action="store_true", help="gercekten uygula (varsayilan dry-run)")
     p_scaffold.set_defaults(func=cmd_scaffold)
+
+    p_new = sub.add_parser("new", help="yeni ghd uyumlu repo olustur (varsayilan dry-run)")
+    p_new.add_argument("name", help="kebab-case repo adi")
+    p_new.add_argument("--type", default="docs",
+                       choices=("docs", "python", "node", "flutter", "android", "stm32",
+                                "kicad", "firebase", "arduino"), help="proje tipi")
+    p_new.add_argument("--visibility", choices=("private", "public"), default="private")
+    p_new.add_argument("--description", default="", help="repo aciklamasi")
+    p_new.add_argument("--apply", action="store_true", help="yerel repo ve GitHub reposu olustur")
+    p_new.set_defaults(func=cmd_new)
+
+    p_audit = sub.add_parser("audit", help="repo filosunu salt-okunur denetle")
+    p_audit.add_argument("--all", action="store_true", required=True,
+                         help="PROJECTS.json katalogundaki tum projeleri denetle")
+    p_audit.set_defaults(func=cmd_fleet_audit)
 
     p_poll = sub.add_parser("poll", help="GitHub'i tara, is uret")
     p_poll.add_argument("--dry-run", action="store_true", help="kuyruga yazma, sadece listele")
