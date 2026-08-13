@@ -16,22 +16,9 @@ bot_marker = "<!-- gheimdall -->"
 # app_private_key = "~/.ghd/gheimdall.pem"
 # bot_login = "gheimdall[bot]"
 
-# İzlenen repolar. Yeni repo eklemek = buraya bir satır.
-repos = [
-  "ghd",
-  "spotify-widget",
-  "mnemo",
-  "mnemo-vault",
-  "embedded-libs",
-  "Bootloader-Sender",
-  "MobileUploader-For-RF-OTA-Update",
-  "mobile-stm32-programmer",
-  "ODU",
-  "stpm_bootloader",
-  "stpm_fcapp",
-  "stpm_testapp",
-  "STPM_FC_BOOTLOADER",
-]
+# İzlenen repolar bu workspace katalogundaki githubRepos listesinden gelir.
+# Dosya yoksa eski `repos = [...]` ayarı geriye uyumluluk için hala okunur.
+projects_file = "~/Projects/PROJECTS.json"
 
 # İş tipi -> motor. Ucuz ve hacimli işler omp üzerinden Gemini'ye gider.
 [engines]

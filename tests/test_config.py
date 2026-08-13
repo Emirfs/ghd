@@ -20,7 +20,7 @@ class TestLoad:
 
     def test_example_config_parses(self):
         cfg = config_mod.load(EXAMPLE)
-        assert "ghd" in cfg.github.repos
+        assert cfg.github.projects_file == Path.home() / "Projects" / "PROJECTS.json"
         assert cfg.github.app_id is None
         assert cfg.engines["implement"] == "codex"
         assert cfg.gate.status_context == "ghd/safe-to-merge"
@@ -60,3 +60,24 @@ class TestLoad:
     def test_engine_for_unknown_job_is_none(self):
         cfg = config_mod.load(EXAMPLE)
         assert cfg.engine_for("bilinmeyen") is None
+
+    def test_projects_catalog_overrides_inline_repos(self, tmp_path):
+        catalog = tmp_path / "PROJECTS.json"
+        catalog.write_text(
+            '{"version":1,"githubRepos":["catalog-repo"],"projects":[]}',
+            encoding="utf-8",
+        )
+        cfg = config_mod._from_dict({"github": {
+            "projects_file": str(catalog), "repos": ["inline-repo"],
+        }})
+        assert cfg.github.repos == ("catalog-repo",)
+
+    def test_empty_projects_catalog_still_overrides_inline_repos(self, tmp_path):
+        catalog = tmp_path / "PROJECTS.json"
+        catalog.write_text(
+            '{"version":1,"githubRepos":[],"projects":[]}', encoding="utf-8"
+        )
+        cfg = config_mod._from_dict({"github": {
+            "projects_file": str(catalog), "repos": ["inline-repo"],
+        }})
+        assert cfg.github.repos == ()

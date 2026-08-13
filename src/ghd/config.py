@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import projects
+
 # Ajanın kendi ürettiği işleri tanıması için kullandığı etiketler. Repo metadata.
 AGENT_LABELS: dict[str, str] = {
     "agent:go": "ghd bu issue'yu otonom cozsun",
@@ -51,6 +53,7 @@ class GithubConfig:
     app_id: int | None = None
     app_private_key: Path | None = None
     bot_login: str = ""
+    projects_file: Path | None = None
 
     def full_name(self, repo: str) -> str:
         return repo if "/" in repo else f"{self.owner}/{repo}"
@@ -127,14 +130,20 @@ def _from_dict(raw: dict[str, Any], source: Path | None = None) -> Config:
     bot_login = github_raw.get("bot_login", "")
     if app_id is not None and not bot_login:
         raise ValueError("github.bot_login GitHub App kimligi icin zorunlu")
+    projects_file = Path(github_raw.get("projects_file", projects.DEFAULT_PATH)).expanduser()
+    catalog_repos: tuple[str, ...] | None = None
+    if projects_file.is_file():
+        catalog_repos = projects.load(projects_file).github_repos
     github = GithubConfig(
         owner=github_raw.get("owner", "Emirfs"),
         bot_marker=github_raw.get("bot_marker", "<!-- gheimdall -->"),
-        repos=tuple(github_raw.get("repos", ())),
+        repos=(catalog_repos if catalog_repos is not None
+               else tuple(github_raw.get("repos", ()))),
         app_id=app_id,
         app_private_key=(Path(github_raw["app_private_key"]).expanduser()
                          if github_raw.get("app_private_key") else None),
         bot_login=bot_login,
+        projects_file=projects_file,
     )
     gate = GateConfig(
         status_context=gate_raw.get("status_context", "ghd/safe-to-merge"),
