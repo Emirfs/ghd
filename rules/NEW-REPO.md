@@ -26,12 +26,20 @@ Boş ortak dizin oluşturulmaz. İçerik geldikçe `docs/`, `tools/`, `assets/`,
 
 ## 3. Güvenlik kapısı
 
-İlk committen önce şunları denetle:
+Amaçlanan dosyaları stage ettikten sonra, ilk committen ve push'tan önce şunları denetle:
 
 - `.env*`, private key, token, credential, bağlantı dizesi ve kişisel veri staged değil.
 - `build/`, `Debug/`, `dist/`, `*.o`, `*.elf`, APK ve paket arşivleri staged değil; repo bilinçli olarak release artifact sürümlüyorsa istisna belgelenmiş.
 - `.github/workflows/**` oluşturulmaz; mevcut token `workflow` scope taşımıyor.
 - Yerel ayar dosyaları (`settings.local.*`, `local.properties`, session/cache/log) `.gitignore` altında.
+
+```powershell
+git status --short --ignored
+git diff --cached --name-only | Select-String -Pattern '(^|/)(\.env($|\.)|auth\.json$|local\.properties$|settings\.local\.|build/|Debug/|dist/)|\.(pem|key|p12|o|elf|apk)$'
+git grep --cached -n -I -E '(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY)'
+```
+
+`git status --short --ignored` çıktısında yerel secret ve artifact kalıntılarını incele. Son iki tarama eşleşme vermemeli; bilinçli sürümlenen artifact istisnası varsa `README.md` veya `CONTEXT.md` içinde gerekçesi bulunmalı. Eşleşme varsa commit veya push yapma.
 
 ## 4. Yerel kayda ekle
 
@@ -72,13 +80,8 @@ Daemon bu repoyu izleyecekse `ghd/config.toml` içindeki `github.repos` listesin
 ghd scaffold <repo>
 ghd scaffold --all
 git status --short
-git status --short --ignored
-git ls-files | Select-String -Pattern '(^|/)(\.env($|\.)|auth\.json$|local\.properties$|settings\.local\.|build/|Debug/|dist/)|\.(pem|key|p12|o|elf|apk)$'
-git grep -n -I -E '(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY)'
 gh repo view --json nameWithOwner,visibility,defaultBranchRef
 ```
-
-`git status --short --ignored` çıktısında yerel secret ve artifact kalıntılarını incele. Son iki tarama eşleşme vermemeli; bilinçli sürümlenen artifact istisnası varsa `README.md` veya `CONTEXT.md` içinde gerekçesi bulunmalı.
 
 Kabul koşulları:
 
