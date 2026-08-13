@@ -51,7 +51,18 @@ Daemon bu repoyu izleyecekse `ghd/config.toml` içindeki `github.repos` listesin
 1. `git init -b main`
 2. Yalnız amaçlanan dosyaları tek tek stage et; `git add -A` kullanma.
 3. İlk commit: `chore: initialize repository`
-4. `gh repo create Emirfs/<repo> --private --source . --remote origin --push` komutunu varsayılan kullan; public görünürlük açık karar gerektirir.
+4. Görünürlük kararına uyan komutu kullan. Varsayılan:
+
+   ```powershell
+   gh repo create Emirfs/<repo> --private --source . --remote origin --push
+   ```
+
+   Kullanıcı açıkça public seçtiyse:
+
+   ```powershell
+   gh repo create Emirfs/<repo> --public --source . --remote origin --push
+   ```
+
 5. Default branch'e sonraki doğrudan commitler yasaktır. İlk committen sonraki her iş issue + görev branch'i + draft PR akışına girer.
 6. Branch protection veya GitHub ayarı değiştirmek gerekirse kullanıcıdan açık onay al.
 
@@ -61,15 +72,20 @@ Daemon bu repoyu izleyecekse `ghd/config.toml` içindeki `github.repos` listesin
 ghd scaffold <repo>
 ghd scaffold --all
 git status --short
+git status --short --ignored
+git ls-files | Select-String -Pattern '(^|/)(\.env($|\.)|auth\.json$|local\.properties$|settings\.local\.|build/|Debug/|dist/)|\.(pem|key|p12|o|elf|apk)$'
+git grep -n -I -E '(gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|BEGIN [A-Z ]*PRIVATE KEY)'
 gh repo view --json nameWithOwner,visibility,defaultBranchRef
 ```
+
+`git status --short --ignored` çıktısında yerel secret ve artifact kalıntılarını incele. Son iki tarama eşleşme vermemeli; bilinçli sürümlenen artifact istisnası varsa `README.md` veya `CONTEXT.md` içinde gerekçesi bulunmalı.
 
 Kabul koşulları:
 
 - `ghd scaffold <repo>` zorunlu kök dosyası önermiyor.
 - Repo `PROJECTS.json` ile doğru çözümleniyor.
 - Remote `Emirfs/<repo>` ve default branch `main`.
-- Çalışma ağacında secret veya build çıktısı yok.
+- Takip edilen dosyalarda secret veya gerekçesiz build çıktısı yok; ignore edilen yerel kalıntılar da gözden geçirilmiş.
 - README komutları en az bir kez çalıştırılmış veya doğrulanamama nedeni yazılmış.
 
 ## İstisnalar
