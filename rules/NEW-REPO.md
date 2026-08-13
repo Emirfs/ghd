@@ -51,7 +51,7 @@ Daemon bu repoyu izleyecekse `ghd/config.toml` içindeki `github.repos` listesin
 1. `git init -b main`
 2. Yalnız amaçlanan dosyaları tek tek stage et; `git add -A` kullanma.
 3. İlk commit: `chore: initialize repository`
-4. `gh repo create Emirfs/<repo> --private --source . --remote origin` komutunu varsayılan kullan; public görünürlük açık karar gerektirir.
+4. `gh repo create Emirfs/<repo> --private --source . --remote origin --push` komutunu varsayılan kullan; public görünürlük açık karar gerektirir.
 5. Default branch'e sonraki doğrudan commitler yasaktır. İlk committen sonraki her iş issue + görev branch'i + draft PR akışına girer.
 6. Branch protection veya GitHub ayarı değiştirmek gerekirse kullanıcıdan açık onay al.
 
