@@ -61,3 +61,11 @@ Taşıma her zaman `git mv` ile. `git log --follow` geçmişi göstermeye devam 
 - Kaynak kod taşınmaz. Sadece doküman, script, medya, referans ve ölü dosya.
 - Bir dosya derleme/paketleme yapılandırmasında adı geçiyorsa taşınmaz (`.cproject`, `pubspec.yaml`, `package.json`, `CMakeLists.txt`, `*.gradle*` içinde arama yapılır).
 - Her `scaffold` koşumu varsayılan `--dry-run`. Uygulama repo başına ayrı PR açar.
+- Standarda uyum derlemeyi, çalışmayı, araç zincirini veya gerekli dosya yolunu bozacaksa yol taşınmaz. Muafiyet repo kökündeki `.ghd-layout.toml` dosyasında gerekçesiyle kaydedilir:
+
+```toml
+[exemptions]
+"legacy.ps1" = "Installer bu dosyayı repo kökünde arıyor"
+```
+
+- `ghd scaffold --all`, `Projects` altındaki ana Git repolarının tamamını salt okunur denetler. Zorunlu kök dosyaları uyumluluk koşuludur. Taşımalar çalışma riski nedeniyle yalnız öneridir; uyumsuzluk sayılmaz ve repo başına gözden geçirilmeden uygulanmaz. Muaf yollar önerilerden de çıkarılır.

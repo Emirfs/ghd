@@ -25,6 +25,15 @@ def _resolve_repo(name: str) -> Path:
     raise SystemExit(f"repo bulunamadi: {name}")
 
 
+def _project_repos(root: Path = PROJECTS_ROOT) -> list[Path]:
+    if not root.is_dir():
+        raise SystemExit(f"Projects dizini bulunamadi: {root}")
+    return sorted(
+        (entry for entry in root.iterdir() if entry.is_dir() and (entry / ".git").is_dir()),
+        key=lambda path: path.name.lower(),
+    )
+
+
 def _load_config(args: argparse.Namespace) -> config_mod.Config:
     path = Path(args.config).expanduser() if getattr(args, "config", None) else None
     if path is not None and not path.is_file():
@@ -35,6 +44,20 @@ def _load_config(args: argparse.Namespace) -> config_mod.Config:
 
 
 def cmd_scaffold(args: argparse.Namespace) -> int:
+    if args.all:
+        if args.apply:
+            raise SystemExit("--all ile --apply kullanilamaz; degisiklikleri repo basina uygula")
+        repos = _project_repos()
+        noncompliant = 0
+        for index, root in enumerate(repos):
+            if index:
+                print()
+            plan = scaffold.build_plan(root)
+            print(scaffold.format_plan(plan))
+            noncompliant += not plan.compliant
+        print(f"\n{len(repos)} repo denetlendi; {noncompliant} repo uyumsuz.")
+        return 1 if noncompliant else 0
+
     root = _resolve_repo(args.repo)
     if not (root / ".git").exists():
         raise SystemExit(f"{root} bir git reposu degil")
@@ -205,7 +228,10 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_scaffold = sub.add_parser("scaffold", help="proje iskeleti standardini uygula")
-    p_scaffold.add_argument("repo", help="repo adi veya yolu")
+    scaffold_target = p_scaffold.add_mutually_exclusive_group(required=True)
+    scaffold_target.add_argument("repo", nargs="?", help="repo adi veya yolu")
+    scaffold_target.add_argument("--all", action="store_true",
+                                 help="Projects altindaki tum ana Git repolarini denetle")
     p_scaffold.add_argument("--apply", action="store_true", help="gercekten uygula (varsayilan dry-run)")
     p_scaffold.set_defaults(func=cmd_scaffold)
 

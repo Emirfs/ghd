@@ -31,7 +31,7 @@
 | `gate.py` | safe-to-merge kontrolleri + commit status |
 | `docs.py` | README / AGENTS.md bayatlık taraması |
 | `doctor.py` | Config, GitHub, motor, state, kuyruk ve Scheduled Task sağlık kontrolleri |
-| `scaffold.py` | proje iskeleti: eksikleri üret, `git mv` önerileri |
+| `scaffold.py` | proje iskeleti: eksikleri üret, `git mv` önerileri, gerekçeli yol muafiyetleri |
 | `guard.py` | komut + yol + secret denylist. Komut listesinin kaynağı `rules/GITHUB-RULES.md` madde 6 |
 | `engines/` | CLI sarmalayıcıları: codex, claude, omp, opencode, ollama. Süreç başlatan tek yer |
 
