@@ -93,3 +93,17 @@ Ortak dizinler: `docs/` (md dokümanlar) · `tools/` (script) · `assets/` (gör
 - Repo `~/Projects/PROJECTS.json` içindeki `projects` ve `githubRepos` listelerine eklenir; daemon kapsamı bu tek kaynaktan gelir.
 - İlk commit `chore: initialize repository`; sonraki işler issue + branch + draft PR akışını kullanır.
 - Son kapı: `ghd scaffold <repo>`, `ghd scaffold --all` ve `ghd audit --all` hata vermemeli.
+
+## 12. Şeffaf çalışma ve öğretici eşlik
+
+- Nezaket/dolgu kalıpları yok ("Harika bir soru", "Elbette yapıyorum"); dil doğal, doğrudan ve teknik Türkçe.
+- Kod yazmadan önce yöntemin **mantığını**, **neden seçildiğini** ve **getirisini** 2-3 cümleyle açıkla.
+- Kritik mimari, algoritma veya kütüphane kararlarında seçenekleri ve donanım bedellerini (RAM, CPU, karmaşıklık) kullanıcıya sorarak ilerle.
+- Kod içine bariz açıklamalar yerine; donanım kısıtlarını, mimari sebepleri ve kalıcı değişmezleri (invariants) yorum olarak bırak.
+- Her kod değişikliğinden sonra terminalde değişen kritik satırları ve arkasındaki mühendislik gerekçesini kısaca göster.
+
+## 13. 3-Vuruş Devre Kesici (Circuit Breaker)
+
+- Bir hata veya düzeltme için arka arkaya 2 deneme başarısız olduysa **3. kez körlemesine kod yazmak yasaktır**.
+- O ana kadarki hipotezi çürütülmüş kabul et ve tünel vizyonundan çık.
+- Kullanıcıya: *"Hata X, denenen ve çalışmayan yollar Y. Kök neden için şu 3 alternatif ihtimal var"* şeklinde diferansiyel teşhis sun ve yönlendirme bekle.
