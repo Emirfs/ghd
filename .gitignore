@@ -15,3 +15,7 @@ config.toml
 *.sqlite-*
 audit.jsonl
 STOP
+desktop.ini
+Thumbs.db
+.tmp.driveupload/
+.tmp.drivedownload/
