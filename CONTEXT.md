@@ -1,4 +1,5 @@
 # CONTEXT
+Durum: OLU (-> ghd kural seti 2026-09-09'da tamamen kaldirildi; repolarda ghd blogu yok)
 
 `ghd` — otonom GitHub ajan daemon'ı. Bir işe başlamadan önce bu haritayı oku, sonra sadece ilgili dosyayı aç.
 
