@@ -1,102 +1,181 @@
-# ghd
+<p align="center">
+  <img src="assets/gheimdall.png" alt="GHeimdall — the ghd guardian logo" width="180">
+</p>
 
-`ghd`, Emirfs GitHub repo filosunu izleyen ve yerel AI CLI'larini kontrollu GitHub islerine baglayan otonom ajan daemon'idir. Issue uygulama, PR review, review bulgularini duzeltme, dokuman senkronu ve onayli conflict cozumu akislari sunar. Commit ve draft PR uretebilir; default branch'e yazmaz ve merge etmez.
+<h1 align="center">ghd</h1>
 
-> Durum: aktif gelistirme, surum `0.1.0`. `implement`, `review`, `revise`, `docs_sync`, `conflict_proposal` ve `resolve_conflict` daemon'a baglidir. `triage`, `label` ve `fix_ci` olaylari algilanir ancak henuz calistirilmaz; kuyrukta `blocked` olur. `gate`, `scaffold`, `audit`, `new` ve etiket kurulumu CLI ile elle calisir.
+<p align="center">
+  <b>An autonomous GitHub agent daemon that turns local AI coding CLIs into a supervised teammate.</b><br>
+  Issues in, draft PRs out — with every write passing through deterministic guards, and the merge button left to a human.
+</p>
 
-## Temel model
+<p align="center">
+  <img alt="Status: not actively maintained" src="https://img.shields.io/badge/status-reference%20design-lightgrey">
+  <img alt="Python 3.12+" src="https://img.shields.io/badge/python-3.12%2B-3776AB?logo=python&logoColor=white">
+  <img alt="Tests: 443 passing" src="https://img.shields.io/badge/tests-443%20passing-2ea44f">
+  <img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue">
+</p>
 
-```text
-PROJECTS.json + config.toml
-          |
-          v
-GitHub poll -> olaydan is turetme -> SQLite kuyruk/dedupe
-                                      |
-                                      v
-                            is tipi -> AI CLI motoru
-                                      |
-                                      v
-                          guard -> GitHub'a yayin
+> [!NOTE]
+> **Not actively maintained — shared as a reference design.**
+> `ghd` ran my personal repository fleet for a while. I have since moved on, so the code is published as-is for anyone
+> interested in how to wire AI coding agents into GitHub *safely*. Issues and PRs are welcome but may not get a response.
+
+---
+
+## What it does
+
+`ghd` is a long-running daemon that watches a fleet of GitHub repositories and dispatches work to AI CLIs that are
+already installed and logged in on your machine (Codex, Claude Code, OpenCode, OMP/Gemini, Ollama). It never reads an
+API key: each engine runs under its own CLI subscription.
+
+| You do this on GitHub | ghd does this |
+|---|---|
+| Add the `agent:go` label to an issue (or comment `/agent go`) | Implements it in an isolated worktree, commits, pushes a branch and opens a **draft PR** |
+| Push a new commit to a PR | Runs a read-only **code review** and posts findings as `file:line: problem. fix.` |
+| Leave its review findings unresolved | **Revises** the same PR branch with a new commit (never force-push) |
+| Comment `/agent docs` | Detects stale `README` / `CONTEXT` docs and opens a doc-sync draft PR |
+| Let a PR go into merge conflict | Posts a SHA-pinned **conflict proposal**; resolves it only after the owner reacts 🚀 |
+| Run `ghd gate <repo> <pr> --apply` | Posts a deterministic **merge-safety report** and a `ghd/safe-to-merge` commit status |
+
+What it will **not** do: commit to the default branch, merge, force-push, or retry a failed job in a silent loop.
+
+`triage`, `label` and `fix_ci` events are detected but have no handler; they land in the queue as `blocked`.
+`scaffold`, `audit` and `new` are manual CLI tools for keeping a repo fleet consistent.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Inputs
+        P[PROJECTS.json<br/>repo catalogue]
+        C[config.toml<br/>job → engine map]
+    end
+
+    subgraph daemon["ghd daemon"]
+        POLL[poll.py<br/>one GitHub search per cycle]
+        Q[(state.sqlite<br/>jobs + seen_events)]
+        D[dispatch.py<br/>job type → engine]
+        WT[worktree.py<br/>~/.ghd/wt/ isolated]
+        G{guard.py<br/>commands · paths · diff · secrets}
+        PUB[publish.py<br/>commit · push · draft PR · comment]
+    end
+
+    subgraph engines["Local AI CLIs (own subscriptions)"]
+        E1[codex]
+        E2[claude]
+        E3[omp / gemini]
+        E4[ollama]
+    end
+
+    GH[(GitHub)]
+
+    P --> POLL
+    C --> D
+    GH -- issues, PRs, comments, CI --> POLL
+    POLL -- dedupe by repo·number·updated_at·type --> Q
+    Q --> D
+    D --> WT
+    WT --> E1 & E2 & E3 & E4
+    E1 & E2 & E3 & E4 --> G
+    G -- allowed --> PUB
+    G -- denied --> B[job → blocked<br/>agent:blocked label]
+    PUB --> GH
 ```
 
-- GitHub erisimi `gh` CLI veya opsiyonel GitHub App kimligiyle yapilir.
-- AI erisimi API anahtariyla degil, kurulu CLI'larin kendi oturumlariyla yapilir.
-- Her is tipi `config.toml` icinde bir motora eslenir: Codex, Claude Code, OpenCode, OMP veya Ollama.
-- Kod degistiren isler kullanicinin repo dizininde degil, `~/.ghd/wt/` altindaki izole worktree'de calisir.
-- GitHub yazmalari, motor komutlari, dosya yollari, diff ve sirlar guard katmanindan gecer.
-- Ayni olay `(repo, numara, updated_at, is tipi)` anahtariyla bir kez islenir. Basarisiz is otomatik yeniden denenmez; `blocked` olur.
-- Son karar insandadir: daemon default branch'e commit atmaz, merge etmez ve force-push kullanmaz.
+Each module has a single responsibility (`gh.py` is the only place that talks to GitHub, `engines/` is the only place
+that spawns processes), which keeps the guard surface small and testable.
 
-## Gereksinimler
+## How the loop works
 
-Core CLI ve daemon icin:
+1. **Poll.** Every `poll_interval_seconds`, `ghd` collects all open issues and PRs across the fleet with a single GitHub
+   search query, then reads comments, head SHAs, CI status and mergeability.
+2. **Derive jobs.** Events become typed jobs (`implement`, `review`, `revise`, `docs_sync`, `conflict_proposal`,
+   `resolve_conflict`). Each event is hashed as `(repo, number, updated_at, job_type)` and written to `seen_events`, so the
+   same event can never produce work twice — this is the loop breaker.
+3. **Dispatch.** Up to `max_concurrent_jobs` jobs are taken FIFO. The job type is mapped to an engine via `config.toml`;
+   the engine runs inside a fresh git worktree under `~/.ghd/wt/`, never in your working copy.
+4. **Guard.** The engine's diff and output are checked for forbidden commands, writes outside the worktree, protected
+   paths and secret-looking content before anything is published.
+5. **Publish.** `ghd` itself — not the model — commits, pushes and opens the draft PR or comment. The engine never runs
+   `git commit`, `git push` or `gh pr`.
+6. **Settle.** Success → `done` / `agent:done`. Failure or unsupported → `blocked` / `agent:blocked`. One attempt per job,
+   no silent retries.
+7. **Sleep** — unless `~/.ghd/STOP` exists, which acts as a kill switch.
 
-- Python `3.12` veya ustu.
-- Git.
-- GitHub CLI (`gh`) ve aktif GitHub oturumu.
-- En az bir AI CLI ve o CLI icinde aktif oturum.
-- Workspace katalogu: varsayilan `~/Projects/PROJECTS.json`.
+Comments written by the agent start with an invisible `bot_marker` (`<!-- gheimdall -->`), so the daemon never reacts to
+its own output.
 
-Arka plan servisi kurulacaksa Windows ve Windows PowerShell 5.1 gerekir; servis scriptleri Windows Scheduled Task kullanir.
+## Safety gates
 
-Python paketinin tek runtime bagimliligi `cryptography>=43` paketidir. Testler icin `pytest` gerekir.
+Autonomy is only useful if it is boring and predictable. `ghd` layers several independent controls:
 
-Ornek arac kontrolleri:
+| Layer | What it enforces |
+|---|---|
+| **Isolation** | Code-changing jobs run in per-job worktrees under `~/.ghd/wt/`; clones live in `~/.ghd/repos/`. |
+| **Command guard** | Denylist applied to every link of a shell chain (`&&`, `;`, pipes, substitutions, `env`/`sudo` wrappers): no force-push, rebase, `git merge`, `gh pr merge`, `gh repo delete` or branch-protection API calls. |
+| **Path guard** | Rejects writes outside the worktree and changes to `.github/workflows/**`, `.env*`, `*.pem`. |
+| **Secret scan** | Diffs *and* model output are scanned (GitHub/OpenAI/Anthropic/Google/AWS/Slack tokens, private-key blocks, credentialed connection strings) before anything is written to GitHub — a model cannot echo back a secret it saw in its prompt. |
+| **Freshness checks** | `revise` and `resolve_conflict` re-verify head/base SHAs; stale reviews and fork PRs are refused. |
+| **Explicit consent** | Conflict resolution requires an owner 🚀 reaction or the `agent:resolve-conflict` label, then must pass the project's tests before pushing. |
+| **Budgets** | Prompts are capped (diff 12k chars, total 24k), engines are killed after `job_timeout_minutes`. |
+| **Human merge** | No commits to the default branch, no auto-merge, no force-push. Ever. |
 
-```powershell
-python --version
-git --version
-gh --version
-gh auth status
-codex --version       # secilen motora gore
-omp --version         # secilen motora gore
-ollama list           # opsiyonel yerel motor
-```
+### Merge-safety gate
 
-## Kurulum
+`ghd gate` is deliberately **AI-free**: it evaluates a PR from GitHub data alone and posts a sticky comment plus a
+`ghd/safe-to-merge` commit status and one of the labels `safe-to-merge`, `needs-work` or `risky`.
 
-### 1. Repo ve Python ortami
+<p align="center">
+  <img src="docs/images/ghd-gate-report.svg" alt="Merge-safety report: 12 checks, commit hygiene failing on a WIP commit, label needs-work" width="760">
+</p>
 
-```powershell
+<sub>Rendered from the real `gate.evaluate()` → `render_comment()` output for a sample PR that contains a `WIP` commit.</sub>
+
+Checks: conventional title · description with `Closes #N` · no merge conflict · required CI contexts green · approval
+(optional) · no stale approval · no self-approval · CODEOWNERS · no secrets in diff · no forbidden paths · no
+`WIP`/`fixup!`/`squash!` commits · size thresholds (exceeding them yields `risky`, not a failure).
+
+## Quick start
+
+Requirements: Python 3.12+, Git, the GitHub CLI (`gh`) with an active login, and at least one AI CLI with an active
+session. The only runtime dependency is `cryptography` (used for optional GitHub App auth).
+
+```bash
 git clone https://github.com/Emirfs/ghd.git
 cd ghd
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --upgrade pip
-.\.venv\Scripts\python.exe -m pip install -e .
-.\.venv\Scripts\python.exe -m pip install pytest
+source .venv/bin/activate          # Windows: .\.venv\Scripts\Activate.ps1
+pip install -e . pytest
+
+gh auth status                     # ghd reuses this session and stores no token
+mkdir -p ~/.ghd && cp config.example.toml ~/.ghd/config.toml
 ```
 
-Editable kurulum `ghd` komutunu `.venv\Scripts` altina ekler. Sanal ortam aktive edilmediyse komutlari `.\.venv\Scripts\ghd.exe` ile calistirin. Aktive etmek icin:
+Then dry-run everything before letting it write:
 
-```powershell
-.\.venv\Scripts\Activate.ps1
+```bash
+ghd doctor                         # config, GitHub API, engines, state dir, queue
+ghd status                         # engines, STOP switch, queue summary
+ghd labels --apply                 # create agent:* labels in watched repos
+ghd poll --dry-run                 # which jobs would be created?
+ghd daemon --once --dry-run        # one cycle without engines or GitHub writes
+ghd daemon                         # go
 ```
 
-### 2. GitHub oturumu
+<p align="center">
+  <img src="docs/images/ghd-status.svg" alt="Terminal output of ghd status showing config path, gh CLI availability, job-to-engine mapping and an empty queue" width="700">
+</p>
 
-```powershell
-gh auth login
-gh auth status
-```
+<sub>Real `ghd status` output with the example config. The CLI's own messages are in Turkish.</sub>
 
-Daemon varsayilan olarak bu oturumu kullanir ve token saklamaz. Alternatif GitHub App kurulumu icin `config.toml` icinde `app_id`, `app_private_key` ve `bot_login` verilebilir. Private key repo disinda, ornegin `~/.ghd/gheimdall.pem` altinda tutulmalidir.
+## Configuration
 
-### 3. Yapilandirma
-
-```powershell
-Copy-Item .\config.example.toml .\config.toml
-```
-
-`config.toml` makineye ozeldir ve versiyonlanmaz. Config arama sirasi:
-
-1. `--config <yol>` ile verilen dosya.
-2. Calisma dizinindeki `config.toml`.
-3. `~/.ghd/config.toml`.
-4. Dosya yoksa kod varsayilanlari. Bu durumda repo ve motor eslemesi bos kalacagi icin daemon kullanisli is yapamaz.
-
-En onemli ayarlar:
+Config is looked up in this order: `--config <path>` → `./config.toml` → `~/.ghd/config.toml`. The repositories to
+watch come from the `githubRepos` list in a workspace catalogue (`~/Projects/PROJECTS.json` by default).
 
 ```toml
+# ~/.ghd/config.toml
 [daemon]
 poll_interval_seconds = 300
 max_concurrent_jobs = 2
@@ -104,23 +183,38 @@ job_timeout_minutes = 20
 state_dir = "~/.ghd"
 
 [github]
-owner = "Emirfs"
-bot_marker = "<!-- gheimdall -->"
+owner = "your-github-user"
+bot_marker = "<!-- gheimdall -->"          # agent comments start with this
 projects_file = "~/Projects/PROJECTS.json"
+# Optional GitHub App identity instead of your gh session:
+# app_id = 123456
+# app_private_key = "~/.ghd/app.pem"
+# bot_login = "your-app[bot]"
 
-[engines]
+[engines]                                  # job type -> engine name
 implement = "codex"
-review = "codex_review"
+review    = "codex_review"
 docs_sync = "omp"
+triage    = "ollama"
 
 [engines.codex]
 bin = "codex"
 extra_args = ["exec"]
 
-[engines.codex_review]
+[engines.codex_review]                     # read-only, ephemeral reviewer
 bin = "codex"
-model = "gpt-5.6-terra"
 extra_args = ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral"]
+
+[engines.claude]
+bin = "claude"
+extra_args = ["-p"]
+
+[engines.ollama]
+bin = "ollama"
+extra_args = ["run"]
+model = "qwen3:4b"
+model_flag = ""                            # positional model argument
+prompt_via_stdin = true
 
 [gate]
 status_context = "ghd/safe-to-merge"
@@ -130,351 +224,80 @@ max_changed_files = 40
 max_changed_lines = 1500
 ```
 
-`PROJECTS.json` icindeki `githubRepos` listesi daemon kapsamidir. Katalog dosyasi yoksa eski `github.repos = [...]` ayari fallback olarak okunur. Yeni repo eklerken hem `projects` kaydini hem `githubRepos` listesini guncelleyin.
+**Adding an engine is configuration, not code.** An engine table supports `bin`, `model`, `extra_args`, `model_flag`,
+`prompt_via_stdin`, `prompt_file_prefix` (pass long prompts as `@file`) and `env`. See
+[`config.example.toml`](config.example.toml) for the full example.
 
-Motor tablosu su alanlari destekler:
+## CLI reference
 
-- `bin`: calistirilacak executable.
-- `model`: modele verilecek ad.
-- `extra_args`: CLI'ya eklenecek argumanlar.
-- `model_flag`: varsayilan `--model`; bos deger modeli pozisyonel verir.
-- `prompt_via_stdin`: prompt'u stdin ile yollar.
-- `prompt_file_prefix`: prompt'u gecici dosyaya yazip `@<dosya>` gibi yollar.
-- `env`: yalniz motor surecine eklenecek ortam degiskenleri.
+Every write command defaults to a dry run; pass `--apply` to make it real.
 
-Yeni motor sinifi yazmak gerekmez. Is tipini `[engines]` altinda motor adina esleyin, sonra `[engines.<ad>]` tablosunda CLI komutunu tanimlayin.
+| Command | Purpose |
+|---|---|
+| `ghd status` / `ghd doctor` | Read-only health and queue overview |
+| `ghd poll [--dry-run]` | Derive jobs from GitHub events into the local queue |
+| `ghd daemon [--once] [--dry-run]` | Run the poll → dispatch loop |
+| `ghd run <repo> <issue> [--apply]` | Implement one issue end-to-end (draft PR) |
+| `ghd review <repo> <pr> [--show-prompt] [--apply]` | Review one PR |
+| `ghd docs <repo> [--apply]` | Doc-sync plan / draft PR |
+| `ghd gate <repo> <pr> [--apply]` | Merge-safety report, status and label |
+| `ghd labels [repo] [--apply]` | Create the `agent:*` labels |
+| `ghd scaffold <repo> [--apply]` / `ghd audit --all` | Check repos against the layout standard in `rules/LAYOUT.md` |
+| `ghd new <name> --type python [--apply]` | Plan/create a new private repo with the standard skeleton |
 
-### 4. Ortak GitHub kurallarini dagitma
+Shared agent rules live in a single source, [`rules/GITHUB-RULES.md`](rules/GITHUB-RULES.md);
+`scripts/sync-rules.ps1` distributes them idempotently to Claude Code, Codex, OpenCode, OMP and Gemini CLI configs.
 
-Tek kaynak `rules/GITHUB-RULES.md` dosyasidir. Script bu kurallari Claude Code, Codex, OpenCode, OMP ve Gemini CLI yapilandirmalarina dagitir:
-
-```powershell
-.\scripts\sync-rules.ps1 -WhatIf
-.\scripts\sync-rules.ps1
-```
-
-Tek hedef icin:
-
-```powershell
-.\scripts\sync-rules.ps1 -Only opencode
-.\scripts\sync-rules.ps1 -Only claude,codex
-```
-
-Script idempotent calisir, mevcut hedef dosyalarin ghd disindaki kisimlarini korur ve yazmadan once `.ghd.bak` yedegi alir. `rules/GITHUB-RULES.md` degistiginde script yeniden calistirilmalidir; uretilen hedef bloklar elle duzenlenmemelidir.
-
-### 5. Repo etiketleri ve saglik kontrolu
-
-```powershell
-ghd labels --apply
-ghd doctor
-ghd status
-ghd poll --dry-run
-ghd daemon --once --dry-run
-```
-
-`ghd labels` varsayilan olarak yalniz plan gosterir. `--apply` su etiketleri izlenen repolarda olusturur veya gunceller:
-
-- `agent:go`: issue uygulamasini tetikler.
-- `agent:working`: is basladi.
-- `agent:done`: draft PR acildi.
-- `agent:blocked`: insan mudahalesi gerekiyor.
-- `agent:resolve-conflict`: conflict cozumu icin acik onay.
-
-`ghd doctor`; config, GitHub API, motor binary'leri, state dizini, SQLite kuyrugu ve Windows Scheduled Task durumunu salt okunur denetler. Scheduled Task henuz kurulmadiysa bu kontrol hata gosterebilir; once foreground testini tamamlayin.
-
-## Calisma sekli
-
-### Tarama ve kuyruk
-
-Daemon her dongude izlenen tum acik issue ve PR'lari tek GitHub arama sorgusuyla toplar. Yorumlari, PR head SHA'sini, CI durumunu ve merge durumunu okuyup is uretir. Sonra:
-
-1. Yeni isleri `~/.ghd/state.sqlite` kuyruguna yazar.
-2. Daha once gorulen event hash'lerini atlar.
-3. `max_concurrent_jobs` kadar isi FIFO sirayla alir. Adina ragmen mevcut kosum siralidir; ayar dongu basina azami is sayisidir.
-4. Basarili isi `done`, basarisiz veya desteksiz isi `blocked` yapar.
-5. STOP yoksa `poll_interval_seconds` bekleyip yeniden tarar.
-
-`--dry-run` motor surecini ve GitHub yazmalarini kapatir. Poll ve kuyruk mantigi yine calisir; kalici deneme icin `ghd daemon --once --dry-run` yerine once `ghd poll --dry-run` kullanmak en temiz kontroldur.
-
-### GitHub tetikleyicileri
-
-| Olay | Uretilen is | Davranis |
-|---|---|---|
-| Issue'ya `agent:go` etiketi | `implement` | Izole worktree, motor, guard, commit, push, draft PR |
-| Issue/PR yorumunda `/agent go` veya `/agent implement` | `implement` | Ayni uygulama akisi |
-| PR'da yeni head SHA | `review` | Diff ve kurallari read-only review motoruna verir, yeni review yorumu yazar |
-| ghd review yorumunda bulgu | `revise` | Ayni repo PR branch'ini izole worktree'de duzeltir, yeni commit push eder |
-| Yorumda `/agent docs` | `docs_sync` | README/CONTEXT bayatligini tarar, gerekiyorsa draft PR acar |
-| PR merge durumu `dirty` | `conflict_proposal` | Head/base SHA'ya bagli onay yorumu yazar |
-| Proposal'a repo sahibi `rocket` reaksiyonu veya `agent:resolve-conflict` etiketi | `resolve_conflict` | Guncel SHA'lari dogrular, guarded merge ve test sonrasi mevcut PR branch'ine push eder |
-| Govdesi kisa issue | `triage` | Algilanir; handler yok, simdilik `blocked` |
-| Etiketsiz issue | `label` | Algilanir; handler yok, simdilik `blocked` |
-| CI durumu `failure` olan PR | `fix_ci` | Algilanir; handler yok, simdilik `blocked` |
-
-Yorum komutlari: `/agent go`, `/agent implement`, `/agent revize`, `/agent review`, `/agent triage`, `/agent label`, `/agent docs`.
-
-Daemon kendi yorumlarinin yeni is uretmesini engeller. Yazar bot/owner kimligiyle eslesmeli ve yorum `bot_marker` ile baslamalidir. Review zinciri gibi kontrollu istisnalar marker icinden ozel olarak okunur.
-
-### Implement akisi
-
-1. Issue ve repo `CONTEXT.md` bilgisi okunur.
-2. `rules/GITHUB-RULES.md`, proje baglami ve issue govdesi prompt'a eklenir.
-3. Repo `~/.ghd/repos/` altinda tutulur, is worktree'si `~/.ghd/wt/` altinda acilir.
-4. Motor yalniz bu worktree icinde kod ve test degistirir; git publish komutlarini motor calistirmaz.
-5. Diff, yasak yol ve sir taramasindan gecer.
-6. ghd `feat: resolve issue #N` commit'i atar, branch'i push eder ve draft PR acar.
-7. Issue `agent:done` veya hata halinde `agent:blocked` etiketi alir.
-
-### Review ve revise akisi
-
-Review prompt'u repo kurallari, en fazla 4.000 karakter proje baglami, PR aciklamasi ve kirpilmis diff icerir. Diff prompt butcesi icin 12.000 karakterle sinirlidir; genel motor prompt'u en fazla 24.000 karakterdir. Motor yalniz davranis degistiren bulgulari `dosya:satir: problem. duzeltme.` biciminde verir.
-
-Review her yeni PR head SHA icin bir kez uretilir ve yeni yorum olarak yayinlanir. Bulgular varsa `revise`, yorumun inceledigi SHA ile guncel PR head'ini karsilastirir. Fork PR, default branch head'i veya bayat review reddedilir. Duzeltme guarded diff sonrasi yeni commit olarak ayni PR branch'ine push edilir; force-push yoktur.
-
-### Conflict cozumu
-
-Conflict gorulunce ghd once SHA'lara bagli proposal yorumu yazar. Cozum ancak repo sahibi proposal'a `rocket` reaksiyonu verdiginde veya PR'a `agent:resolve-conflict` etiketi eklendiginde baslar. Is baslamadan head ve base SHA tekrar dogrulanir.
-
-Desteklenen otomatik test secimi:
-
-- `pyproject.toml`: `python -m pytest`
-- `package.json`: `npm test -- --runInBand`
-- `gradlew.bat`: `gradlew.bat test`
-
-Bilinen test komutu yoksa veya test basarisizsa push yapilmaz.
-
-## Safe-to-merge kapisi
-
-`gate` AI kullanmaz; deterministik GitHub verileriyle PR'i degerlendirir:
-
-```powershell
-ghd gate ghd 42
-ghd gate ghd 42 --apply
-```
-
-Varsayilan dry-run raporu terminale basar. `--apply` mevcut yapiskan gate yorumunu gunceller, head commit'e `ghd/safe-to-merge` status'u yazar ve `safe-to-merge`, `needs-work` veya `risky` etiketini ayarlar.
-
-Kontroller:
-
-- Conventional PR basligi.
-- Aciklama ve ayara gore `Closes #N` veya `Refs #N` baglantisi.
-- Merge conflict.
-- Branch protection tarafindan zorunlu CI context'leri.
-- Ayara gore approval.
-- Bayat approval ve self-approval.
-- CODEOWNERS approval'i.
-- Diff icinde olasi secret.
-- `.github/workflows/**`, `.env*` ve `*.pem` yasak yollari.
-- `WIP`, `fixup!`, `squash!` commitleri.
-- Dosya ve satir sayisi esikleri; esik asimi fail degil `risky` uyarisi uretir.
-
-## CLI referansi
-
-Tum komutlarda repo kokundeki config yerine baska dosya kullanilabilir:
-
-```powershell
-ghd --config C:\Users\me\.ghd\config.toml status
-```
-
-| Komut | Aciklama | Yazma davranisi |
-|---|---|---|
-| `ghd status` | Config, motorlar, STOP ve kuyruk ozeti | Salt okunur |
-| `ghd doctor` | Kurulum ve servis sagligi | Salt okunur |
-| `ghd poll --dry-run` | GitHub olaylarindan cikacak isleri listeler | Kuyruga yazmaz |
-| `ghd poll` | Yeni isleri SQLite kuyruguna ekler | Yalniz yerel state |
-| `ghd daemon --once --dry-run` | Tek donguyu motorsuz/GitHub yazmasiz dener | Yerel kuyruk state'i degisebilir |
-| `ghd daemon --once` | Tek gercek dongu | Motor ve GitHub yazabilir |
-| `ghd daemon` | Surekli poll ve dispatch | Motor ve GitHub yazabilir |
-| `ghd review <repo> <pr> [--show-prompt]` | Review planini gosterir | Varsayilan dry-run |
-| `ghd review <repo> <pr> --apply` | Motoru calistirir, review yorumu yazar | GitHub'a yazar |
-| `ghd run <repo> <issue>` | Issue uygulama planini gosterir | Varsayilan dry-run |
-| `ghd run <repo> <issue> --apply` | Uygular, commit/push ve draft PR acar | Git/GitHub'a yazar |
-| `ghd docs <repo>` | Dokuman senkron planini gosterir | Varsayilan dry-run |
-| `ghd docs <repo> --apply` | Dokumani gunceller ve draft PR acar | Git/GitHub'a yazar |
-| `ghd gate <repo> <pr>` | Merge gate raporu | Varsayilan dry-run |
-| `ghd gate <repo> <pr> --apply` | Yorum, status ve etiket yazar | GitHub'a yazar |
-| `ghd labels [repo]` | Agent etiketlerini planlar | Varsayilan dry-run |
-| `ghd labels [repo] --apply` | Agent etiketlerini olusturur | GitHub'a yazar |
-| `ghd scaffold <repo>` | Eksik iskelet ve tasima planini gosterir | Varsayilan dry-run |
-| `ghd scaffold <repo> --apply` | Plani uygular ve degisiklikleri stage eder | Yerel repo |
-| `ghd scaffold --all` | Katalogdaki Emirfs repolarini denetler | Salt okunur; `--apply` yasak |
-| `ghd audit --all` | Katalog, yerel Git, origin ve scaffold uyumu | Salt okunur |
-| `ghd new <ad> [--type ...]` | Yeni private repo planlar | Varsayilan dry-run |
-| `ghd new <ad> --apply` | Yerel repo, katalog kaydi ve GitHub reposu olusturur | Yerel/GitHub |
-
-Desteklenen `ghd new --type` degerleri: `docs`, `python`, `node`, `flutter`, `android`, `stm32`, `kicad`, `firebase`, `arduino`.
-
-## Proje iskeleti ve katalog
-
-`ghd scaffold`, `rules/LAYOUT.md` standardini uygular. Kokte `README.md`, `AGENTS.md`, `CONTEXT.md`, `CLAUDE.md`, `.gitignore`; uygun projelerde `docs/`, `tools/`, `assets/`, `reference/`, `archive/` dizinlerini bekler. Dil veya arac zincirinin zorunlu dizinlerini tasimaz.
-
-```powershell
-ghd scaffold my-repo
-ghd scaffold my-repo --apply
-git diff --cached
-
-ghd scaffold --all
-ghd audit --all
-```
-
-`scaffold --apply` commit atmaz; degisiklikleri stage eder ve incelemeyi kullaniciya birakir. `--all` modu guvenlik nedeniyle toplu uygulama yapmaz.
-
-Yeni repo olusturma varsayilan olarak private ve dry-run'dir:
-
-```powershell
-ghd new sample-service --type python --description "Sample service"
-ghd new sample-service --type python --description "Sample service" --apply
-```
-
-Yeni repo standardinin tam karar listesi `rules/NEW-REPO.md` dosyasindadir.
-
-## Windows servisi
-
-Foreground test basarili olduktan sonra daemon'i kullanici oturum acilisinda baslayan gizli Scheduled Task olarak kurun:
+## Running as a background service (Windows)
 
 ```powershell
 .\tools\install-service.ps1 -ConfigPath .\config.toml -WhatIf
 .\tools\install-service.ps1 -ConfigPath .\config.toml
 ```
 
-Kurulan `\ghd` task'i:
+This registers a hidden, limited-privilege Scheduled Task that starts at logon, restarts on failure, refuses a second
+instance and logs to `~/.ghd/daemon.log`. Stop it gracefully by creating `~/.ghd/STOP`. Details:
+[`docs/servis.md`](docs/servis.md) (Turkish). On Linux/macOS, run `ghd daemon` under systemd, launchd or tmux.
 
-- Repo `.venv\Scripts\python.exe` yorumlayicisini kullanir.
-- Kullanici oturum actiginda baslar.
-- Limited kullanici yetkisiyle calisir.
-- Pilde baslayabilir ve pilde durmaz.
-- Hata sonrasi bir dakika arayla yeniden baslar.
-- Ayni anda ikinci instance acmaz.
-- Stdout ve stderr'i `~/.ghd/daemon.log` dosyasina ekler.
-
-Task'i dogrulamak ve elle baslatmak:
-
-```powershell
-Get-ScheduledTask -TaskName ghd -TaskPath '\'
-Get-ScheduledTaskInfo -TaskName ghd -TaskPath '\'
-Start-ScheduledTask -TaskName ghd -TaskPath '\'
-ghd doctor
-```
-
-Daemon'i guvenli durdurmak:
-
-```powershell
-New-Item -ItemType File -Path (Join-Path $HOME '.ghd\STOP') -Force
-Stop-ScheduledTask -TaskName ghd -TaskPath '\'
-```
-
-Yeniden baslatmak:
-
-```powershell
-Remove-Item -LiteralPath (Join-Path $HOME '.ghd\STOP')
-Start-ScheduledTask -TaskName ghd -TaskPath '\'
-```
-
-Task'i kaldirmak:
-
-```powershell
-.\tools\uninstall-service.ps1 -WhatIf
-.\tools\uninstall-service.ps1
-```
-
-Kaldirma scripti `~/.ghd` state, log, kuyruk ve STOP dosyasini silmez. Ayrintili servis rehberi: [`docs/servis.md`](docs/servis.md).
-
-## State ve dosya yerlesimi
-
-Repo kodu ve paylasilan kurallari tutar. Makineye ozel durum versiyonlanmaz:
+## Repository layout
 
 ```text
-~/.ghd/
-  config.toml       opsiyonel merkezi config
-  state.sqlite      jobs + seen_events kuyrugu
-  audit.jsonl       GitHub ve git eylem izi
-  repos/            daemon tarafindan yonetilen yerel klonlar
-  wt/               izole is worktree'leri
-  daemon.log        Scheduled Task stdout/stderr
-  gheimdall.pem     opsiyonel GitHub App private key
-  STOP              kill switch
+src/ghd/            daemon + CLI, one responsibility per module
+  poll.py           GitHub → jobs          queue.py     SQLite queue + dedupe
+  dispatch.py       job → engine run       worktree.py  isolated worktrees
+  guard.py          command/path/secret    gate.py      merge-safety checks
+  publish.py        comments, reviews      engines/     CLI wrappers (only place that spawns processes)
+rules/              shared agent rules, layout and new-repo standards
+scripts/            rule distribution to AI CLIs
+tools/              Windows service install/uninstall
+tests/              pytest suite (443 tests, guard and gate first)
+
+~/.ghd/             machine state, never versioned
+  state.sqlite  audit.jsonl  repos/  wt/  daemon.log  STOP
 ```
 
-Repo icindeki ana kaynaklar:
+## Design notes
 
-```text
-rules/GITHUB-RULES.md       ortak GitHub kurallarinin tek kaynagi
-rules/LAYOUT.md             proje iskeleti standardi
-rules/NEW-REPO.md           yeni repo standardi
-scripts/sync-rules.ps1      AI CLI kural dagitimi
-src/ghd/                    daemon ve CLI kaynak kodu
-tools/install-service.ps1   Windows Scheduled Task kurulumu
-tests/                      pytest testleri
-config.example.toml         tam yapilandirma ornegi
+A few lessons that shaped the design and may be useful if you build something similar:
+
+- **Let the model edit, never publish.** Keeping `commit`/`push`/`gh` out of the engine's hands makes every external side
+  effect pass through one auditable code path.
+- **Dedupe on events, not on jobs.** Hashing `(repo, number, updated_at, type)` is what prevents agent ↔ agent feedback
+  loops when the daemon reviews its own PRs.
+- **One attempt, then a human.** A `blocked` label is cheaper than an agent burning tokens on a retry spiral.
+- **Use subscriptions, not keys.** Driving installed CLIs keeps credentials out of the daemon entirely and makes swapping
+  models a one-line config change.
+- **Keep the merge gate deterministic.** AI can review, but the go/no-go signal is plain rules over GitHub data.
+
+## Development
+
+```bash
+pytest                              # 443 passed, 2 skipped
+python -m ghd.cli --version
 ```
 
-## Guvenlik sinirlari
+A Turkish version of this README is available in [`README.tr.md`](README.tr.md).
 
-- Default branch'e dogrudan commit yok.
-- Otomatik merge ve force-push yok.
-- Kod motoru git commit, push veya PR komutu calistirmaz; publish adimlarini ghd yapar.
-- Kod degisiklikleri izole worktree'de olur.
-- Yasak komutlar, repo disina yazma, `.github/workflows/**`, `.env*`, `*.pem` ve secret benzeri diff icerigi reddedilir.
-- Motor ciktilari GitHub'a yazilmadan once secret taramasindan gecer.
-- Motor sureleri `job_timeout_minutes` ile sinirlidir.
-- Conflict cozumu acik owner onayi, guncel head/base SHA kontrolu ve proje testi ister.
-- Bir is tek deneme alir. Sessiz retry veya sinirsiz ajan dongusu yoktur.
-- GitHub App private key kullanilirsa repoya konmaz; `~/.ghd` altinda tutulur.
+## License
 
-## Gelistirme
-
-```powershell
-.\.venv\Scripts\python.exe -m pytest
-.\.venv\Scripts\python.exe -m ghd.cli --version
-.\.venv\Scripts\python.exe -m ghd.cli --config .\config.toml doctor
-```
-
-`rules/GITHUB-RULES.md` degisikliginden sonra:
-
-```powershell
-.\scripts\sync-rules.ps1 -WhatIf
-.\scripts\sync-rules.ps1
-```
-
-Yapi degisikliginde `CONTEXT.md` haritasini guncelleyin. Windows scriptlerinde PowerShell 5.1 uyumlulugunu koruyun.
-
-## Sorun giderme
-
-**`config.toml bulunamadi`**
-
-`Copy-Item .\config.example.toml .\config.toml` calistirin veya her komuta `--config` verin. Scheduled Task kurarken `-ConfigPath .\config.toml` kullanin.
-
-**`gh CLI bulunamadi` veya GitHub API hatasi**
-
-`gh auth status` ile oturumu kontrol edin. GitHub App kullaniyorsaniz app kurulumu, `app_id`, `bot_login` ve private key yolunu dogrulayin.
-
-**`'<is>' isi icin motor eslenmemis` veya `<bin> bulunamadi`**
-
-`[engines]` eslemesini ve `[engines.<ad>].bin` degerini kontrol edin. CLI'nin PATH'te ve kendi hesabinda oturum acmis olmasi gerekir. `ghd doctor` tum secili motorlari listeler.
-
-**Daemon is almiyor**
-
-`ghd status` calistirin. `~/.ghd/STOP` varsa kaldirin. `PROJECTS.json` icindeki `githubRepos` listesini, issue etiketini ve kuyruktaki `blocked` kayitlari kontrol edin.
-
-**Is `blocked` oldu**
-
-Bir is yalniz bir kez denenir. `ghd status` notu ve `~/.ghd/daemon.log` hata nedenini gosterir. Desteksiz `triage`, `label` ve `fix_ci` islerinin su an `blocked` olmasi beklenen davranistir.
-
-**Scheduled Task baslamiyor**
-
-```powershell
-Get-ScheduledTaskInfo -TaskName ghd -TaskPath '\'
-Get-Content -LiteralPath (Join-Path $HOME '.ghd\daemon.log') -Tail 100 -Wait
-```
-
-`0x80070005` veya `Access is denied` durumunda kurulum/kaldirma komutunu yonetici PowerShell'de calistirin. Script policy hatasinda yalniz mevcut terminal icin `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` kullanilabilir.
-
-## Belgeler
-
-- [`CONTEXT.md`](CONTEXT.md): kod haritasi ve degismezler.
-- [`config.example.toml`](config.example.toml): tam config ve motor ornekleri.
-- [`rules/GITHUB-RULES.md`](rules/GITHUB-RULES.md): ajanlarin GitHub kurallari.
-- [`rules/LAYOUT.md`](rules/LAYOUT.md): repo iskeleti.
-- [`rules/NEW-REPO.md`](rules/NEW-REPO.md): yeni repo akisi.
-- [`docs/servis.md`](docs/servis.md): Windows Scheduled Task kurulumu ve loglar.
-- [`docs/gheimdall.md`](docs/gheimdall.md): GitHub App kimligi ve marka bilgisi.
+[Apache License 2.0](LICENSE) © 2026 Emir Furkan Sarı
