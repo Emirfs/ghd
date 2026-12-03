@@ -1,7 +1,8 @@
 [project]
 name = "ghd"
 version = "0.1.0"
-description = "Otonom GitHub ajan daemon'ı — issue'dan PR'a, merge kullanıcıda"
+description = "Autonomous GitHub agent daemon: issues to draft PRs via local AI CLIs, merge stays with the human"
+license = { text = "Apache-2.0" }
 requires-python = ">=3.12"
 dependencies = ["cryptography>=43"]
 
