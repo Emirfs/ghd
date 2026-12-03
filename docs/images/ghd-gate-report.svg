@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="560" viewBox="0 0 860 560" role="img" aria-label="Merge safety comment posted by ghd gate">
+  <title>ghd merge-safety report</title>
+  <rect x="0.5" y="0.5" width="859" height="559" rx="10" fill="#0d1117" stroke="#30363d"/>
+  <path d="M10.5 0.5h839a10 10 0 0 1 10 10v35.5h-859v-35.5a10 10 0 0 1 10-10z" fill="#161b22"/>
+  <line x1="0.5" y1="46" x2="859.5" y2="46" stroke="#30363d"/>
+  <g font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <circle cx="28" cy="23" r="11" fill="#e8b84b"/>
+    <text x="28" y="27.5" text-anchor="middle" font-size="12" font-weight="700" fill="#050811">G</text>
+    <text x="48" y="28" font-size="14" fill="#e6edf3"><tspan font-weight="600">gheimdall</tspan><tspan fill="#8d96a0"> [bot] commented on PR #42 · feat(poll): skip archived repositories</tspan></text>
+    <text x="24" y="86" font-size="22" font-weight="600" fill="#e6edf3">Merge safety</text>
+    <line x1="24" y1="98" x2="836" y2="98" stroke="#30363d"/>
+    <text x="24" y="126" font-size="14" fill="#e6edf3">State: <tspan font-weight="700">failure</tspan>  |  Label:</text>
+    <rect x="186" y="110" width="86" height="22" rx="11" fill="#3d1d1f" stroke="#f85149"/>
+    <text x="229" y="125.5" text-anchor="middle" font-size="12" font-weight="600" fill="#ff7b72">needs-work</text>
+  </g>
+  <g font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#e6edf3">
+    <rect x="24" y="148" width="812" height="30" fill="#161b22" stroke="#30363d"/>
+    <text x="52" y="168" text-anchor="end" font-weight="600">#</text>
+    <text x="72" y="168" font-weight="600">Check</text>
+    <text x="260" y="168" font-weight="600">Result</text>
+    <text x="360" y="168" font-weight="600">Detail</text>
+    <g stroke="#30363d" fill="none">
+      <rect x="24" y="178" width="812" height="360"/>
+      <line x1="24" y1="208" x2="836" y2="208"/><line x1="24" y1="238" x2="836" y2="238"/>
+      <line x1="24" y1="268" x2="836" y2="268"/><line x1="24" y1="298" x2="836" y2="298"/>
+      <line x1="24" y1="328" x2="836" y2="328"/><line x1="24" y1="358" x2="836" y2="358"/>
+      <line x1="24" y1="388" x2="836" y2="388"/><line x1="24" y1="418" x2="836" y2="418"/>
+      <line x1="24" y1="448" x2="836" y2="448"/><line x1="24" y1="478" x2="836" y2="478"/>
+      <line x1="24" y1="508" x2="836" y2="508"/>
+    </g>
+    <rect x="25" y="479" width="810" height="29" fill="#2a1416"/>
+    <g text-anchor="end" fill="#8d96a0">
+      <text x="52" y="198">1</text><text x="52" y="228">2</text><text x="52" y="258">3</text>
+      <text x="52" y="288">4</text><text x="52" y="318">5</text><text x="52" y="348">6</text>
+      <text x="52" y="378">7</text><text x="52" y="408">8</text><text x="52" y="438">9</text>
+      <text x="52" y="468">10</text><text x="52" y="498">11</text><text x="52" y="528">12</text>
+    </g>
+    <text x="72" y="198">Title</text><text x="72" y="228">Description</text><text x="72" y="258">Mergeable</text>
+    <text x="72" y="288">CI</text><text x="72" y="318">Approval</text><text x="72" y="348">Stale approval</text>
+    <text x="72" y="378">Self approval</text><text x="72" y="408">CODEOWNERS</text><text x="72" y="438">Secret</text>
+    <text x="72" y="468">Forbidden path</text><text x="72" y="498">Commit hygiene</text><text x="72" y="528">Size</text>
+    <g font-weight="600" fill="#3fb950">
+      <text x="260" y="198">PASS</text><text x="260" y="228">PASS</text><text x="260" y="258">PASS</text>
+      <text x="260" y="288">PASS</text><text x="260" y="318">PASS</text><text x="260" y="348">PASS</text>
+      <text x="260" y="378">PASS</text><text x="260" y="408">PASS</text><text x="260" y="438">PASS</text>
+      <text x="260" y="468">PASS</text><text x="260" y="498" fill="#f85149">FAIL</text><text x="260" y="528">PASS</text>
+    </g>
+    <g fill="#c9d1d9">
+      <text x="360" y="198">title ok</text><text x="360" y="228">description ok</text><text x="360" y="258">no conflict</text>
+      <text x="360" y="288">required checks green</text><text x="360" y="318">0 approval(s)</text><text x="360" y="348">approval current</text>
+      <text x="360" y="378">no self approval</text><text x="360" y="408">CODEOWNERS not present; skipped</text><text x="360" y="438">no secret found</text>
+      <text x="360" y="468">paths allowed</text><text x="360" y="498" fill="#ff7b72">9f8e7d6</text><text x="360" y="528">2 files, 68 lines</text>
+    </g>
+  </g>
+</svg>

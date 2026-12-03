@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="500" viewBox="0 0 860 500" role="img" aria-label="Terminal output of ghd status">
+  <title>ghd status</title>
+  <defs>
+    <linearGradient id="bar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1b2233"/>
+      <stop offset="1" stop-color="#141a28"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.5" y="0.5" width="859" height="499" rx="12" fill="#0b0f19" stroke="#2a3245"/>
+  <path d="M12.5 0.5h835a12 12 0 0 1 12 12v23.5h-859v-23.5a12 12 0 0 1 12-12z" fill="url(#bar)"/>
+  <circle cx="24" cy="18" r="6" fill="#ff5f57"/>
+  <circle cx="44" cy="18" r="6" fill="#febc2e"/>
+  <circle cx="64" cy="18" r="6" fill="#28c840"/>
+  <text x="430" y="23" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" fill="#8b93a7">ghd — status</text>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" fill="#d6dbe6" xml:space="preserve" style="white-space:pre">
+    <text x="24" y="66"><tspan fill="#e8b84b">$</tspan> ghd --config ~/.ghd/config.toml status</text>
+    <text x="24" y="98"><tspan fill="#7aa2f7">config     :</tspan> ~/.ghd/config.toml</text>
+    <text x="24" y="120"><tspan fill="#7aa2f7">state      :</tspan> ~/.ghd</text>
+    <text x="24" y="142"><tspan fill="#7aa2f7">repolar    :</tspan> 0</text>
+    <text x="24" y="164"><tspan fill="#7aa2f7">gh CLI     :</tspan> <tspan fill="#9ece6a">var</tspan></text>
+    <text x="24" y="186"><tspan fill="#7aa2f7">STOP       :</tspan> yok</text>
+    <text x="24" y="220" fill="#e8b84b">motorlar:</text>
+    <text x="24" y="242">  docs_sync        <tspan fill="#bb9af7">omp</tspan></text>
+    <text x="24" y="264">  fix_ci           <tspan fill="#bb9af7">codex</tspan></text>
+    <text x="24" y="286">  gate_ai          <tspan fill="#bb9af7">omp</tspan></text>
+    <text x="24" y="308">  implement        <tspan fill="#bb9af7">codex</tspan></text>
+    <text x="24" y="330">  label            <tspan fill="#bb9af7">ollama</tspan></text>
+    <text x="24" y="352">  review           <tspan fill="#bb9af7">codex_review</tspan></text>
+    <text x="24" y="374">  structure_check  <tspan fill="#bb9af7">omp</tspan></text>
+    <text x="24" y="396">  triage           <tspan fill="#bb9af7">ollama</tspan></text>
+    <text x="24" y="430"><tspan fill="#7aa2f7">kuyruk     :</tspan> bos (state.sqlite yok)</text>
+    <text x="24" y="470" fill="#5c6479"># labels are Turkish: repolar = repos, var/yok = present/absent, motorlar = engines, kuyruk = queue</text>
+  </g>
+</svg>
